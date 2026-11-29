@@ -10,7 +10,7 @@ import path from 'node:path';
 import { jidNormalizedUser } from '@whiskeysockets/baileys';
 import { branding, commandReply } from './shelby-commands.js';
 import { detectImageFormat, processImage } from './shelby-image.js';
-import { HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, memorySnapshot, timeStage } from './runtime-diagnostics.js';
+import { HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, mediaMemoryPressure, memorySnapshot, timeStage } from './runtime-diagnostics.js';
 import { createEncodingProgress, createVideoProgress } from './video-progress.js';
 import { repackVideo, VideoError } from './ffmpeg.js';
 
@@ -33,6 +33,7 @@ const userMessages = {
   unsupported_video: 'Format video tidak disokong atau fail rosak. Sila hantar fail MP4 atau MOV.',
   timeout: 'Masa pemprosesan tamat. Sila cuba video yang lebih kecil atau pendek.',
   video_memory_budget: 'Pelayan tidak mempunyai memori mencukupi untuk menukar video beresolusi tinggi ini. Sila hantar versi 1080p.',
+  memory_pressure: 'Memori pelayan hampir penuh buat sementara waktu. Sila cuba lagi kemudian.',
   memory_exhausted: 'Memori pelayan tidak mencukupi. Sila cuba video beresolusi lebih rendah.',
   tool_terminated: 'Pemprosesan video terhenti. Sila cuba video beresolusi lebih rendah.',
   disk_full: 'Storan sementara penuh. Sila cuba lagi kemudian.',
@@ -174,6 +175,7 @@ export function createMessageHandler({
     const rejectSize = () => new VideoError('validation', 'input_limit', 'Input exceeds the size limit.', { limitBytes: maxBytes });
     try {
       if (deliveryGuard?.blocked) throw new VideoError('upload', 'reachout_restricted', 'Delivery is suspended.');
+      if (mediaMemoryPressure(readMemory())) throw new VideoError('validation', 'memory_pressure', 'Media admission paused due to memory pressure.');
       observation?.update({ stage: 'downloading' });
       const declaredBytes = Number(media.fileLength);
       if (declaredBytes > maxBytes) {

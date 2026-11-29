@@ -37,6 +37,7 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
   let lastConnectedAt = null;
   let recoveryStartedAt = now();
   let confirmedTerminal = false;
+  let closedTransport;
   let status = { status: 'connecting' };
 
   function report(next, reason, statusCode) {
@@ -339,6 +340,23 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
     get deliverySocket() { return connected ? active?.sock : undefined; },
     get reason() { return status.reason ?? null; },
     get lastConnectedAt() { return lastConnectedAt; },
+    async recoverClosedTransport() {
+      const session = active;
+      if (stopped || !connected || !session || session.sock.ws.isClosed !== true) {
+        closedTransport = undefined;
+        return;
+      }
+      if (closedTransport?.session !== session) {
+        closedTransport = { session, since: now() };
+        return;
+      }
+      // Give a native close update time to report its reason, including
+      // terminal logout. Healthy sockets and event-loop lag alone never reset.
+      if (now() - closedTransport.since < 15_000) return;
+      closedTransport = undefined;
+      log.warn?.({ reason: 'closed_transport_without_event' }, 'Recovering WhatsApp transport');
+      await session.close('closed_transport_without_event');
+    },
     requestPairing(refresh = false) {
       if (status.status === 'pairing_code_ready' && now() >= Date.parse(status.expiresAt)) {
         void active.close('pairing_phone_notification_missing');

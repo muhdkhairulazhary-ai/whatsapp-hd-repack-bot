@@ -12,7 +12,7 @@ const run = promisify(execFile);
 
 test('HEVC bitrate budget includes frame rate, audio, container and VBV headroom', () => {
   const video = { width: 1080, height: 1920, avg_frame_rate: '60/1', bit_rate: '8000000' };
-  const budget = { duration: 60, maxBytes: 120_000_000, video, audio: { bit_rate: '256000' } };
+  const budget = { duration: 60, maxBytes: 108_000_000, video, audio: { bit_rate: '256000' } };
   const high = planHevcSize(budget);
   const low = planHevcSize({ ...budget, video: { ...video, avg_frame_rate: '30/1' } });
   assert.ok(high.estimatedBytes <= budget.maxBytes * 0.95);
@@ -20,6 +20,30 @@ test('HEVC bitrate budget includes frame rate, audio, container and VBV headroom
   assert.ok(planHevcSize({ ...budget, maxBytes: 1_000_000 }).videoKbps < high.minimumKbps);
   assert.equal(planHevcSize(budget, 7000).videoKbps, 7000);
   assert.ok(planHevcSize({ ...budget, audio: { bit_rate: '1000000' } }).videoKbps < high.videoKbps);
+});
+
+test('HEVC budgeting limits source bitrate growth and retains the high-frame-rate quality floor', () => {
+  const video = { width: 1080, height: 1920, avg_frame_rate: '30/1', bit_rate: '4000000' };
+  const budget = { duration: 30, maxBytes: 150_000_000, video };
+  assert.equal(planHevcSize(budget).videoKbps, 6600);
+  const high = planHevcSize({ ...budget, video: { ...video, bit_rate: '1000000', avg_frame_rate: '60/1' } });
+  assert.equal(high.minimumKbps, 5599);
+  assert.ok(high.videoKbps >= high.minimumKbps);
+});
+
+test('Smart Copy checks the output limit without falling back to encoding', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'wa-copy-limit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = path.join(dir, 'source.mp4');
+  await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x96:rate=30',
+    '-f', 'lavfi', '-i', 'sine=frequency=400', '-t', '0.5', '-c:v', 'libx264', '-c:a', 'aac', input]);
+  const attempts = [];
+  await assert.rejects(repackVideo(input, path.join(dir, 'output.mp4'), {
+    statusVideo: true, maxOutputBytes: 1000, onVideoStage: sample => {
+      if (sample.stage === 'attempt') attempts.push(sample.videoMode);
+    }
+  }), { reason: 'output_limit', stage: 'verification' });
+  assert.deepEqual(attempts, ['copy']);
 });
 
 async function fixture(t, { portrait = false } = {}) {

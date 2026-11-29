@@ -59,7 +59,7 @@ const results = new Set(['success', 'failed']);
 const methods = new Set(['copy', 'encode', 'unknown']);
 const errorCategories = new Set([
   'input_limit', 'duration_limit', 'unsupported_video', 'unsupported_image', 'image_conversion_failed',
-  'image_pixel_limit', 'video_memory_budget', 'memory_exhausted', 'disk_full', 'timeout', 'shutdown',
+  'image_pixel_limit', 'video_memory_budget', 'memory_pressure', 'memory_exhausted', 'disk_full', 'timeout', 'shutdown',
   'cancelled', 'output_limit', 'output_invalid', 'size_quality_limit', 'decoder_unavailable', 'encode_failed',
   'tool_terminated', 'tool_crash', 'tool_start_failed', 'upload_size_rejected',
   'hdr_unsupported', 'hdr_metadata_changed', 'hdr_preference_unavailable', 'reachout_restricted',

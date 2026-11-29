@@ -84,20 +84,34 @@ function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fall
   };
 }
 
-function ffmpegProgress(stream, onProgress, intervalMs) {
-  const started = Date.now();
+function ffmpegProgress(stream, onProgress, intervalMs, stallMs, onStall) {
+  const started = performance.now();
+  let advancedAt = started;
+  let frames = 0;
+  let timeMs = 0;
   const reader = createFfmpegProgressReader();
-  stream.on('data', chunk => reader.feed(chunk));
-  return setInterval(() => onProgress({
-    stage: 'ffmpeg', elapsedMs: Date.now() - started, ...reader.snapshot()
-  }), intervalMs);
+  stream.on('data', chunk => {
+    reader.feed(chunk);
+    const sample = reader.snapshot();
+    if (sample.frames > frames || sample.outputTimeMs > timeMs) {
+      advancedAt = performance.now();
+      frames = Math.max(frames, sample.frames ?? 0);
+      timeMs = Math.max(timeMs, sample.outputTimeMs ?? 0);
+    }
+  });
+  return setInterval(() => {
+    const now = performance.now();
+    const sample = reader.snapshot();
+    if (stallMs && now - advancedAt >= stallMs) onStall();
+    onProgress?.({ stage: 'ffmpeg', elapsedMs: Math.round(now - started), ...sample });
+  }, intervalMs);
 }
 
 function abortSource(signal) {
   return signal.reason === 'shutdown' || signal.reason === 'job_deadline' ? signal.reason : 'cancelled';
 }
 
-export function runTool(command, args, { stage, timeoutMs, captureOutput = false, hashOutput = false, signal, env = process.env, onProgress, progressIntervalMs = 15_000 }) {
+export function runTool(command, args, { stage, timeoutMs, captureOutput = false, hashOutput = false, signal, env = process.env, onProgress, stallMs, progressIntervalMs = 15_000 }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       const stopSource = abortSource(signal);
@@ -107,9 +121,8 @@ export function runTool(command, args, { stage, timeoutMs, captureOutput = false
     }
     const oomBefore = stage === 'ffmpeg' ? memorySnapshot().oomKills : undefined;
     const child = spawn(command, args, {
-      env, stdio: ['ignore', captureOutput || hashOutput ? 'pipe' : 'ignore', 'pipe', onProgress ? 'pipe' : 'ignore']
+      env, stdio: ['ignore', captureOutput || hashOutput ? 'pipe' : 'ignore', 'pipe', (onProgress || stallMs) ? 'pipe' : 'ignore']
     });
-    const progress = onProgress && ffmpegProgress(child.stdio[3], onProgress, progressIntervalMs);
     let stdout = '';
     const digest = hashOutput && createHash('sha256');
     const stderr = createStderrDiagnostics();
@@ -120,6 +133,8 @@ export function runTool(command, args, { stage, timeoutMs, captureOutput = false
       stopSource = source;
       child.kill('SIGKILL');
     };
+    const progress = (onProgress || stallMs) && ffmpegProgress(child.stdio[3], onProgress, progressIntervalMs,
+      stallMs, () => stop('ffmpeg_stall'));
     const abort = () => stop(abortSource(signal));
     const timer = setTimeout(() => stop(stage === 'ffmpeg' ? 'ffmpeg_deadline' : 'tool_deadline'), timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
@@ -333,14 +348,15 @@ export async function repackVideo(inputPath, outputPath, {
   }
 
   let encodingMs = 0;
-  async function convert(args) {
+  async function convert(args, encoding = false) {
     const remaining = Math.floor(config.ffmpegTimeoutMs - encodingMs);
     if (remaining <= 0) throw new VideoError('ffmpeg', 'timeout', 'Encoder time budget exhausted.', { stopSource: 'ffmpeg_deadline' });
     const started = performance.now();
-    const ffmpegArgs = onProgress ? ['-progress', 'pipe:3', '-stats_period', '15', '-nostats', ...args] : args;
+    const stallMs = encoding ? 120_000 : undefined;
+    const ffmpegArgs = onProgress || stallMs ? ['-progress', 'pipe:3', '-stats_period', '15', '-nostats', ...args] : args;
     try {
       await timeStage('ffmpeg', onStage, () =>
-        runTool('ffmpeg', ffmpegArgs, { stage: 'ffmpeg', timeoutMs: remaining, signal, onProgress }));
+        runTool('ffmpeg', ffmpegArgs, { stage: 'ffmpeg', timeoutMs: remaining, signal, onProgress, stallMs }));
     } finally {
       encodingMs += performance.now() - started;
     }
@@ -368,7 +384,8 @@ export async function repackVideo(inputPath, outputPath, {
     }
     async function produce(fallback, retryKbps) {
       checkCancellation();
-      const { videoMode, audioMode } = buildStatusArgs(inputPath, outputPath, input, fallback);
+      const initial = buildStatusArgs(inputPath, outputPath, input, fallback);
+      const { videoMode, audioMode } = initial;
 
       // The single-threaded UHD HEVC benchmark alone reached 583 MiB.
       // Check immediately before encoding, including after a failed remux.
@@ -393,11 +410,11 @@ export async function repackVideo(inputPath, outputPath, {
         }
         onSizePlan?.(sizePlan);
       }
-      const { args } = buildStatusArgs(inputPath, outputPath, input, fallback, sizePlan);
+      const args = sizePlan ? buildStatusArgs(inputPath, outputPath, input, fallback, sizePlan).args : initial.args;
       onVideoStage?.({ stage: 'attempt', videoMode, durationSeconds: input.duration, attempt: ++attempt,
         ...mediaMetrics(input, inputBytes), hdrSource: isHdrCandidate(input.video) });
       try {
-        await convert(args);
+        await convert(args, videoMode === 'encode');
       } catch (error) {
         if (error instanceof VideoError) {
           error.details.input = describeFfmpegInput(input, { videoMode, audioMode, videoKbps: sizePlan?.videoKbps });
@@ -407,7 +424,7 @@ export async function repackVideo(inputPath, outputPath, {
       onVideoStage?.({ stage: 'validating' });
       return timeStage('verification', onStage, async () => {
         const output = await stat(outputPath);
-        if (budget && output.size > maxOutputBytes) {
+        if (maxOutputBytes !== undefined && output.size > maxOutputBytes) {
           throw new VideoError('verification', 'output_limit', 'Output exceeds the upload size limit.', {
             outputBytes: output.size, limitBytes: maxOutputBytes
           });

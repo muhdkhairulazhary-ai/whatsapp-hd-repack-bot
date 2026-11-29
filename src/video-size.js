@@ -7,8 +7,8 @@ export function planHevcSize({ duration, video, audio, maxBytes }, retryKbps) {
   const fps = frames / seconds;
   const pixelsPerSecond = video.width * video.height * (Number.isFinite(fps) && fps > 0 ? fps : 30);
   const minimumKbps = Math.ceil(Math.max(350, pixelsPerSecond * 0.045 / 1000));
-  const preferredKbps = Math.max(minimumKbps, pixelsPerSecond * 0.075 / 1000,
-    (Number(video.bit_rate) || 0) * 2 / 1000);
+  const preferredKbps = Math.max(minimumKbps, pixelsPerSecond * 0.068 / 1000,
+    (Number(video.bit_rate) || 0) * 1.65 / 1000);
   const audioKbps = Math.max(192, (Number(audio?.bit_rate) || 0) / 1000);
   const budgetBits = (maxBytes * 0.95 - CONTAINER_RESERVE_BYTES) * 8;
   const capKbps = Math.floor((budgetBits / 1000 - audioKbps * duration) / (duration + BUFFER_SECONDS));

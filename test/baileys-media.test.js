@@ -79,6 +79,30 @@ function videoEvent(id, media = {}) {
   }] };
 }
 
+test('constrained media admission rejects memory pressure before download and releases its slot', async () => {
+  const mib = 1024 * 1024;
+  const errors = [];
+  let cgroupBytes = 490 * mib;
+  let inactiveFileBytes = 0;
+  let downloads = 0;
+  const handler = createMessageHandler({
+    log: { error: fields => errors.push(fields) },
+    readMemory: () => ({ rssBytes: 64 * mib, cgroupBytes, inactiveFileBytes, cgroupLimitBytes: 512 * mib }),
+    async downloadMediaMessage() { downloads++; return Readable.from([Buffer.from('invalid video')]); }
+  });
+  const sock = { sendMessage: async () => {} };
+  await handler(sock, videoEvent('memory-pressure'));
+  assert.equal(errors.at(-1).reason, 'memory_pressure');
+  assert.equal(downloads, 0);
+  inactiveFileBytes = 240 * mib;
+  await handler(sock, videoEvent('reclaimable-memory'));
+  assert.equal(downloads, 1);
+  assert.equal(errors.at(-1).reason, 'unsupported_video');
+  cgroupBytes = 100 * mib;
+  await handler(sock, videoEvent('memory-released'));
+  assert.equal(downloads, 2);
+});
+
 test('150 MB boundary is enforced in metadata and during download', async t => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'wa-limit-test-'));
   t.after(() => rm(tempRoot, { recursive: true, force: true }));

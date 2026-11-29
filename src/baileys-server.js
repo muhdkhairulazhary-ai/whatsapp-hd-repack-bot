@@ -14,7 +14,7 @@ import { createMessageHandler } from './baileys-media.js';
 import { createConnectionManager, liveSocketOptions } from './baileys-connection.js';
 import { createBaileysDiagnosticLogger, pairingBrowser, requestConfirmedPairingCode } from './baileys-pairing.js';
 import { createRemoteAuthLoader } from './baileys-remote-auth.js';
-import { createShutdown } from './runtime-diagnostics.js';
+import { createShutdown, startRuntimeMonitor } from './runtime-diagnostics.js';
 import { createBaileysHandler } from './baileys-http.js';
 import { BridgeConfigError, readBridgeConfig, DELIVERY_PATH } from './studio-bridge.js';
 import { createStudioDelivery } from './studio-delivery.js';
@@ -104,8 +104,9 @@ const server = http.createServer((req, res) => {
 });
 server.listen(port, '0.0.0.0', () => log.info({ port, bot: branding.fullName }, 'Health server listening'));
 void connection.start();
+const stopRuntimeMonitor = startRuntimeMonitor({ log, connection });
 
 const shutdown = createShutdown({ server, media: { snapshot: onMessages.snapshot, stop: () => Promise.all([onMessages.stop(), studio?.stop()]) }, connection, log });
 for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.on(signal, () => { void shutdown(signal); });
+  process.on(signal, () => { stopRuntimeMonitor(); void shutdown(signal); });
 }

@@ -97,6 +97,46 @@ function disconnect(sock, statusCode, message = 'closed') {
   });
 }
 
+test('a silently closed linked transport recovers once through the normal socket backoff', async () => {
+  const { manager, sockets, advance, logs } = setup({ creds: { account: {}, me: { id: phone } } });
+  await manager.start();
+  const [sock] = sockets;
+  sock.ws.isOpen = true;
+  sock.ev.emit('connection.update', { connection: 'open' });
+  await manager.recoverClosedTransport();
+  assert.equal(sock.ended, 0);
+  sock.ws.isOpen = false;
+  sock.ws.isClosed = true;
+  await manager.recoverClosedTransport();
+  await advance(14_999);
+  await manager.recoverClosedTransport();
+  assert.equal(sock.ended, 0);
+  await advance(1);
+  await Promise.all([manager.recoverClosedTransport(), manager.recoverClosedTransport()]);
+  assert.equal(sock.ended, 1);
+  assert.equal(sockets.length, 1);
+  await advance(1000);
+  assert.equal(sockets.length, 2);
+  assert.deepEqual(sockets[1].state.creds, sock.state.creds);
+  assert.equal(logs.filter(line => line.includes('Recovering WhatsApp transport')).length, 1);
+  await manager.stop();
+});
+
+test('a native terminal logout takes precedence over transport recovery', async () => {
+  const { manager, sockets, advance } = setup({ creds: { account: {}, me: { id: phone } } });
+  await manager.start();
+  const [sock] = sockets;
+  sock.ev.emit('connection.update', { connection: 'open' });
+  sock.ws.isClosed = true;
+  await manager.recoverClosedTransport();
+  disconnect(sock, 401);
+  await advance(30_000);
+  await manager.recoverClosedTransport();
+  assert.equal(manager.reason, 'logged_out');
+  assert.equal(sockets.length, 1);
+  await manager.stop();
+});
+
 test('authenticated POST starts one socket and requests one code after the challenge', async () => {
   const { manager, http, sockets, logs, stored } = setup({ creds: { me: { id: phone }, pairingCode: code } });
   await manager.start();
