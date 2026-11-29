@@ -52,11 +52,11 @@ test('production entrypoint logs only field names and safe reasons with multiple
   } }), error => {
     assert.equal(error.code, 1);
     const lines = error.stdout.trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(lines.map(({ variable, reason }) => [variable, reason]), [
-      ['SHELBY_STUDIO_BRIDGE_KEY', 'expected_64_lowercase_hex_characters'],
-      ['SHELBY_STUDIO_API_ORIGIN', 'expected_https_origin'],
+    assert.deepEqual(lines.map(({ variable, reason }) => [variable, reason]).sort(), [
+      ['BAILEYS_AUTH_REDIS_TOKEN', 'expected_token_without_whitespace_or_non_ascii_characters'],
       ['BAILEYS_AUTH_REDIS_URL', 'expected_https_rest_root'],
-      ['BAILEYS_AUTH_REDIS_TOKEN', 'expected_token_without_whitespace_or_non_ascii_characters']
+      ['SHELBY_STUDIO_API_ORIGIN', 'expected_https_origin'],
+      ['SHELBY_STUDIO_BRIDGE_KEY', 'expected_64_lowercase_hex_characters']
     ]);
     assert.doesNotMatch(error.stdout + error.stderr, /fixture-secret|private-studio|private-redis|private redis token/);
     return true;

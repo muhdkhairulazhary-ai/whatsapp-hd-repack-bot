@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 
 function readCgroup(file) {
   try {
@@ -19,14 +19,39 @@ export function mediaMemoryLimit({ cgroupLimitBytes }) {
 
 export function memorySnapshot() {
   const events = readCgroup('memory.events');
+  const stat = readCgroup('memory.stat') ?? readCgroup('memory/memory.stat') ?? '';
   const number = value => /^\d+$/.test(value ?? '') ? Number(value) : undefined;
   return {
     rssBytes: process.memoryUsage.rss(),
     cgroupBytes: number(readCgroup('memory.current') ?? readCgroup('memory/memory.usage_in_bytes')),
+    inactiveFileBytes: number((/^total_inactive_file (\d+)$/m.exec(stat) ?? /^inactive_file (\d+)$/m.exec(stat))?.[1]),
     cgroupLimitBytes: number(readCgroup('memory.max') ?? readCgroup('memory/memory.limit_in_bytes')),
     oomEvents: number(/^oom (\d+)$/m.exec(events ?? '')?.[1]),
     oomKills: number(/^oom_kill (\d+)$/m.exec(events ?? '')?.[1])
   };
+}
+
+// File cache is reclaimable. Only use cgroup readings when a real small
+// limit is known, since shared runners may report unrelated processes.
+export function mediaMemoryPressure(memory) {
+  const limit = memory.cgroupLimitBytes;
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 512 * MIB) return false;
+  const used = Math.max(memory.rssBytes ?? 0, (memory.cgroupBytes ?? 0) - (memory.inactiveFileBytes ?? 0));
+  return used >= 0.9 * limit;
+}
+
+export function startRuntimeMonitor({ log, connection, intervalMs = 30_000 }) {
+  const histogram = monitorEventLoopDelay({ resolution: 20 });
+  histogram.enable();
+  const timer = setInterval(() => {
+    const p99Ms = Math.round(histogram.percentile(99) / 1e6);
+    const maxMs = Math.round(histogram.max / 1e6);
+    histogram.reset();
+    if (p99Ms >= 250 || maxMs >= 1000) log.warn?.({ p99Ms, maxMs }, 'Node.js event-loop delay');
+    void connection.recoverClosedTransport().catch(() => log.warn?.({}, 'WhatsApp transport recovery was interrupted'));
+  }, intervalMs);
+  timer.unref();
+  return () => { clearInterval(timer); histogram.disable(); };
 }
 
 export async function timeStage(stage, report, operation) {

@@ -11,6 +11,28 @@ import { createStderrDiagnostics, describeFfmpegInput } from '../src/ffmpeg-diag
 
 const run = promisify(execFile);
 
+test('a live encoder with repeating progress is stopped as stalled', async () => {
+  const program = `const fs = require('node:fs');
+    setInterval(() => fs.writeSync(3, 'frame=1\\nout_time_us=1000\\nprogress=continue\\n'), 25);`;
+  const samples = [];
+  await assert.rejects(runTool(process.execPath, ['-e', program], {
+    stage: 'ffmpeg', timeoutMs: 4000, stallMs: 750, progressIntervalMs: 25,
+    onProgress: sample => samples.push(sample)
+  }), error => error.reason === 'timeout' && error.details.stopSource === 'ffmpeg_stall' && error.details.signal === 'SIGKILL');
+  assert.ok(samples.filter(sample => sample.frames === 1).length >= 2);
+});
+
+test('advancing encoder progress extends the stall window but preserves cancellation', async () => {
+  const program = `const fs = require('node:fs');
+    let frame = 0;
+    setInterval(() => fs.writeSync(3, 'frame=' + ++frame + '\\nprogress=continue\\n'), 25);`;
+  const controller = new AbortController();
+  await assert.rejects(runTool(process.execPath, ['-e', program], {
+    stage: 'ffmpeg', timeoutMs: 4000, stallMs: 750, progressIntervalMs: 25, signal: controller.signal,
+    onProgress: sample => { if (sample.elapsedMs > 900 && sample.frames > 3) controller.abort('shutdown'); }
+  }), error => error.reason === 'shutdown' && error.details.stopSource === 'shutdown');
+});
+
 test('an advisory unsupported codec line does not turn a mapping error into unsupported_video', async () => {
   const raw = 'Unsupported codec with id 0 for input stream 3\nStream map /private/path?token=secret matches no streams';
   await assert.rejects(runTool('sh', ['-c', 'printf "%s" "$1" >&2; exit 1', 'sh', raw], {

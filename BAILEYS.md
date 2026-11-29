@@ -276,6 +276,26 @@ With `.hdr on`, the bot additionally accepts compatible HEVC Main 10 Dolby Visio
 
 If verification fails, the job stops without an SDR conversion or an automatic HLG fallback. An HLG-only remux was investigated on the synthetic fixture. Removing the Dolby Vision RPU NAL units and configuration record left a 10-bit BT.2020 HLG base layer without re-encoding, but intentionally discarded Dolby Vision dynamic metadata and changed the video packet hashes. This is a separate operation and is not offered by the bot. WhatsApp playback and Status may still recompress the uploaded video or display it as SDR.
 
+## Shelby+ V2.2 Smart Performance
+
+HEVC-to-H.264 jobs retain the single-thread `ultrafast` preset and CRF 18. The preferred video bitrate now uses 1.65 times the source video bitrate and 0.068 bits per pixel-frame as targets, taking the larger value before applying the output budget. The 0.045 bits per pixel-frame minimum, audio and mux overhead, 5% headroom, actual output check, and one size-control retry still apply. H.264 can still require a higher bitrate than HEVC, especially for high-motion clips at 60 fps. The source dimensions, frame rate, orientation and stream mapping are preserved. The codec and timing checks for SDR and HDR Smart Copy still apply. Oversized SDR remuxes are rejected before the output probe, without re-encoding.
+
+A video encoder that stops advancing its output frames and timestamps for about two minutes is terminated and logged with `stopSource=ffmpeg_stall`. This uses the existing progress stream and still honors the overall job deadline. On instances limited to 512 MiB or less, a new media job is refused before download when measured memory usage is at least 90% after subtracting reclaimable file cache. The existing UHD admission guard and the one-worker cap still apply. Node.js logs unusually high event-loop delay in 30-second samples. If Baileys still reports a connection after its transport is closed on consecutive samples, the bot uses the existing reconnect backoff. A 401 logout or a 463 delivery rejection still follows its existing handling. Connection recovery only restores the transport. An affected delivery is never replayed.
+
+### Benchmark results
+
+Three runs per variant used identical four-second synthetic 1080×1920 motion clips with AAC audio on one pinned CPU. The comparison point was `da6d22e`. The environment used FFmpeg 7.1.5 and a host cgroup larger than 512 MiB. Times include input probe, remux or encoding, and output verification. Peak memory is the largest measured Node or child-process RSS across runs. It excludes combined container memory and WhatsApp transfers. SSIM compares the decoded output with the input at the same resolution and frame rate. VMAF was unavailable in this FFmpeg build.
+
+| Fixture | Median local time, before → after | Peak process RSS, before → after | Output, before → after | SSIM, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| H.264/AAC Smart Copy, 30 fps | 0.285 → 0.292 s | 40.3 → 40.3 MiB | 12.27 → 12.27 MB | 1.000000 → 1.000000 |
+| HEVC, 30 fps | 1.524 → 1.494 s | 135.9 → 124.3 MiB | 3.98 → 3.30 MB | 0.987600 → 0.985129 |
+| HEVC, 60 fps | 2.548 → 2.556 s | 143.1 → 143.1 MiB | 5.19 → 4.71 MB | 0.984441 → 0.983034 |
+
+At the original bitrate budget, the median FFmpeg times for `ultrafast`, `superfast` and `veryfast` were 1.34, 2.35 and 3.29 seconds at 30 fps and 2.36, 4.06 and 5.74 seconds at 60 fps. Peak RSS was about 216 MiB for each slower preset. Their SSIM scores were about 0.991 at 30 fps and 0.988–0.989 at 60 fps. The revised budget produces 17.3% and 9.3% smaller HEVC outputs with SSIM reductions of 0.00247 and 0.00141. These timings do not establish a processing speedup on Render. Long iPhone footage, real WhatsApp transfer time and on-device visual quality were unavailable. Existing HDR packet and metadata verification remains covered by the media regression tests.
+
+To reproduce on Linux with Node.js, Python 3, FFmpeg and dependencies installed in both checkouts, run `taskset -c "$CPU" python3 scripts/benchmark-smart-performance.py --baseline /path/to/da6d22e --presets` from this checkout. Set `CPU` to an available CPU index. Rolling back the code requires no data migration or session re-pairing.
+
 ## Optional Studio delivery bridge
 
 The bridge is disabled by default. For an approved joint rollout, set `SHELBY_STUDIO_API_ORIGIN` to the exact HTTPS Studio Render API origin and set `SHELBY_STUDIO_BRIDGE_KEY` to the separate 64-character lowercase hex key generated with `openssl rand -hex 32`. Studio uses the same bridge key and its `SHELBY_WHATSAPP_BOT_ORIGIN` points here. Configure these only in the Render backends. Existing Upstash REST configuration is required. No pairing change is needed.
