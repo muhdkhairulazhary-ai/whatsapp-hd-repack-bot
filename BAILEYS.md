@@ -95,6 +95,10 @@ The bot normally rejects videos longer than 60 seconds. Set `BOT_SPLIT_SECONDS` 
 
 HEVC sources are re-encoded with a fast x264 preset to fit the free-tier CPU and memory. The encoder now keeps its deblocking filter and light adaptive quantization on, which removes most of the blocky look in skies and other flat areas at almost no extra time. If you still see blocks and can wait longer, set `BOT_X264_PRESET=superfast` (about 1.6x slower, noticeably cleaner) or `veryfast` (about 2x slower). The default is `ultrafast`. Longer encodes risk the job timeout on a free instance, so raise it gradually.
 
+## Alert when WhatsApp disconnects
+
+`/health` only shows that the web process is alive, so it stays `ok` even after WhatsApp logs the bot out. `/ready` returns `200` when the bot is connected to WhatsApp and `503` when it is not (not linked, logged out, or reconnecting). It exposes no other details. Add a second HTTP(s) monitor in UptimeRobot for `https://<your-service>.onrender.com/ready` to get an email when the bot needs pairing again. A short alert during a deploy or a normal reconnect is expected.
+
 ## Video limits and troubleshooting
 
 The Baileys bot accepts MP4 and MOV files up to **150 MB (150,000,000 bytes)** and **60 seconds**, including iPhone HEVC. For large clips or to preserve the source, send the video as a **document** in WhatsApp. The bot streams downloads to temporary storage, processes one video at a time, and uploads the MP4 from disk. WhatsApp can apply its own transfer limits before the bot receives a file.
