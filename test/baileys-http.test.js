@@ -23,3 +23,18 @@ test('public GET /health returns only HTTP liveness without accessing WhatsApp s
   assert.equal(pairing.status, 403);
   await pairing.text();
 });
+
+test('HEAD /health returns 200 for uptime monitors and does not touch WhatsApp state', async t => {
+  const connection = new Proxy({}, {
+    get() { assert.fail('HTTP liveness must not access the connection'); }
+  });
+  const server = http.createServer(createBaileysHandler(connection, 'private-test-token'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const head = await fetch(base + '/health', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal((await fetch(base + '/other', { method: 'HEAD' })).status, 404);
+});
