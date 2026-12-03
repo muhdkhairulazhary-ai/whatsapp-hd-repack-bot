@@ -1,15 +1,24 @@
-
 import { Router } from 'express';
 import multer from 'multer';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { mkdir, rm, stat } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { mkdir, rm } from 'node:fs/promises';
+import { repackVideo, VideoError } from './ffmpeg.js';
+import { jobQueue } from './jobs.js';
+import { QueueFullError } from './queue.js';
+import { purgeStaleTemp } from './tempfiles.js';
 
 const router = Router();
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const TEMP_ROOT = path.join(os.tmpdir(), 'statushd-uploads');
+const ONE_HOUR_MS = 60 * 60 * 1000;
+
+// "hd" keeps up to 1080p (long edge 1920); "small" trades quality for file size.
+const QUALITY = {
+  hd: { crf: 23, maxLongEdge: 1920, allowCopy: true },
+  small: { crf: 29, maxLongEdge: 1280, allowCopy: false }
+};
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -36,62 +45,11 @@ const upload = multer({
 });
 
 await mkdir(TEMP_ROOT, { recursive: true });
-
-function runFFmpeg(input, output, quality) {
-  return new Promise((resolve, reject) => {
-    const args = [
-      '-hide_banner', '-loglevel', 'error', '-y',
-      '-threads', '1',
-      '-i', input,
-      '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf',
-      "scale=w='min(1080,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-      '-c:v', 'libx264',
-      '-preset', 'ultrafast',
-      '-threads:v', '1',
-      '-crf', quality === 'small' ? '29' : '23',
-      '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac',
-      '-b:a', '96k',
-      '-movflags', '+faststart',
-      output
-    ];
-
-    const child = spawn('ffmpeg', args, {
-      stdio: ['ignore', 'ignore', 'pipe']
-    });
-
-    let errorText = '';
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, 180000);
-
-    child.stderr.on('data', chunk => {
-      errorText = (errorText + chunk.toString()).slice(-2000);
-    });
-
-    child.once('error', err => {
-      clearTimeout(timer);
-      reject(err);
-    });
-
-    child.once('close', code => {
-      clearTimeout(timer);
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(
-          timedOut
-            ? 'Conversion mengambil masa terlalu lama.'
-            : 'FFmpeg gagal: ' + errorText.slice(-500)
-        ));
-      }
-    });
-  });
-}
+// Nothing from a previous process is still in use at startup, so clear it all.
+await purgeStaleTemp(TEMP_ROOT, { maxAgeMs: 0 });
+setInterval(() => {
+  purgeStaleTemp(TEMP_ROOT, { maxAgeMs: ONE_HOUR_MS }).catch(() => {});
+}, ONE_HOUR_MS).unref();
 
 router.post('/api/convert', (req, res) => {
   upload.single('video')(req, res, async error => {
@@ -121,16 +79,26 @@ router.post('/api/convert', (req, res) => {
       ]);
     };
 
+    // Stop FFmpeg (or leave the queue) if the browser tab is closed.
+    const abort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) abort.abort();
+    });
+
     try {
-      const quality = req.body.quality === 'small'
-        ? 'small' : 'hd';
+      const quality = req.body.quality === 'small' ? 'small' : 'hd';
 
-      await runFFmpeg(input, output, quality);
-
-      const result = await stat(output);
-      if (!result.size) {
-        throw new Error('Video output kosong.');
-      }
+      await jobQueue.run(() => repackVideo(input, output, {
+        ...QUALITY[quality],
+        maxBytes: null,
+        maxSeconds: null,
+        maxrate: null,
+        audioBitrate: '96k',
+        preset: 'ultrafast',
+        threads: 1,
+        timeoutMs: 180000,
+        signal: abort.signal
+      }), { signal: abort.signal });
 
       res.download(output, 'statushd-converted.mp4',
         async err => {
@@ -139,14 +107,19 @@ router.post('/api/convert', (req, res) => {
         }
       );
     } catch (err) {
-      console.error('Conversion:', err);
       await cleanup();
+      if (abort.signal.aborted || res.headersSent) return;
 
-      if (!res.headersSent) {
-        res.status(500).json({
-          error: err.message
-        });
+      if (err instanceof QueueFullError) {
+        res.set('Retry-After', '60');
+        return res.status(503).json({ error: 'Server sibuk. Cuba lagi sebentar.' });
       }
+      if (err instanceof VideoError) {
+        if (err.detail) console.error('Conversion:', err.message, err.detail);
+        return res.status(422).json({ error: err.message });
+      }
+      console.error('Conversion:', err);
+      res.status(500).json({ error: 'Conversion gagal. Cuba video yang lebih pendek.' });
     }
   });
 });

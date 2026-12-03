@@ -10,6 +10,19 @@ export function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
   return received.length === expected.length && crypto.timingSafeEqual(received, expected);
 }
 
+/** '60123456789, +60 12-345 6789' -> Set of digit-only numbers. */
+export function parseAllowedNumbers(value = '') {
+  return new Set(
+    String(value).split(',').map(entry => entry.replace(/\D/g, '')).filter(Boolean)
+  );
+}
+
+/** An empty allow-list means anyone may use the bot (previous behaviour). */
+export function isAllowedSender(sender, allowed) {
+  if (!allowed || allowed.size === 0) return true;
+  return allowed.has(String(sender ?? '').replace(/\D/g, ''));
+}
+
 export function isAllowedMediaUrl(value) {
   try {
     const url = new URL(value);
