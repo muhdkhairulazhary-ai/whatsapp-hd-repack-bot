@@ -1,6 +1,7 @@
 import { Agent as DownloadAgent } from 'undici';
 import { randomBytes } from 'node:crypto';
 import { sendProcessedMedia } from './baileys-send-media.js';
+import { createSenderFilter, parseAllowedNumbers } from './baileys-allowlist.js';
 import { createCommandReceipts } from './baileys-command-receipts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -77,8 +78,10 @@ export function createMessageHandler({
   maxBytes = Number(process.env.BAILEYS_MAX_INPUT_BYTES ?? MAX_STATUS_INPUT_BYTES),
   maxOutputBytes = Number(process.env.BAILEYS_MAX_OUTPUT_BYTES ?? MAX_STATUS_INPUT_BYTES),
   downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
-  readMemory = memorySnapshot, progressOptions, telemetry
+  readMemory = memorySnapshot, progressOptions, telemetry,
+  allowedNumbers = process.env.BOT_ALLOWED_NUMBERS
 }) {
+  const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers));
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > MAX_STATUS_INPUT_BYTES) {
     throw new Error('BAILEYS_MAX_INPUT_BYTES must be an integer between 1 and 150000000.');
   }
@@ -343,6 +346,11 @@ export function createMessageHandler({
         !msg.message ? 'missing_body' : key && (seen.has(key) || accepted.has(key)) ? 'duplicate' : null;
       if (skipped) {
         if (trace) diagnostic('filtered', { reason: skipped });
+        continue;
+      }
+      if (isAllowedSender && !(await isAllowedSender(sock, messageKey, jid))) {
+        // Stay silent: replying to strangers is what gets accounts flagged.
+        if (trace) diagnostic('filtered', { reason: 'not_allowed' });
         continue;
       }
       if (key) {

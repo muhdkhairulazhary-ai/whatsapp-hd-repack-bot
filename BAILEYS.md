@@ -84,6 +84,10 @@ By default nothing changes. Two opt-in settings let you try another version. Set
 
 The log shows `Using configured WhatsApp Web version` or `Using latest WhatsApp Web version` with the version number when an override is active. Remove the variable and redeploy to return to the bundled version. A newer version can occasionally be less stable than the bundled one, so use it only while the 405 persists. Do not retry pairing many times in a row.
 
+## Restrict the bot to specific numbers
+
+By default anyone who messages the bot is served. Set `BOT_ALLOWED_NUMBERS` to a comma separated list of phone numbers (country code, digits only, for example `60123456789,60198765432`) and everyone else is ignored silently, with no reply. WhatsApp may identify senders by LID instead of phone number. The bot resolves the number through the message's alternate address or Baileys' LID mapping, and a sender whose number cannot be resolved is denied. Leave the variable unset to allow everyone.
+
 ## Video limits and troubleshooting
 
 The Baileys bot accepts MP4 and MOV files up to **150 MB (150,000,000 bytes)** and **60 seconds**, including iPhone HEVC. For large clips or to preserve the source, send the video as a **document** in WhatsApp. The bot streams downloads to temporary storage, processes one video at a time, and uploads the MP4 from disk. WhatsApp can apply its own transfer limits before the bot receives a file.
