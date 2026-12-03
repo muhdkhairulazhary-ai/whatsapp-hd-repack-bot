@@ -243,10 +243,26 @@ export function createMessageHandler({
         ({ path: output, mimetype, metrics } = result);
       } else {
         let preserveHdr = false;
+        let hdrAuto = false;
         if (accounts?.getHdr) {
-          try { preserveHdr = await accounts.getHdr(await accountAddress(sock, msg.key, jid)); }
-          catch { throw new VideoError('validation', 'hdr_preference_unavailable', 'Could not read HDR preference.'); }
+          try {
+            const address = await accountAddress(sock, msg.key, jid);
+            if (accounts.getHdrMode) {
+              const mode = await accounts.getHdrMode(address);
+              hdrAuto = mode === 'auto';
+              preserveHdr = hdrAuto ? 'auto' : mode === 'on';
+            } else {
+              preserveHdr = await accounts.getHdr(address);
+            }
+          } catch { throw new VideoError('validation', 'hdr_preference_unavailable', 'Could not read HDR preference.'); }
         }
+        const hdrNotice = result => {
+          if (!hdrAuto) return;
+          const text = result.hdrPreserved ? '✅ HDR dikekalkan tanpa penukaran.'
+            : result.hdrSource ? 'ℹ️ HDR tidak dapat dikekalkan untuk video ini. Ia diproses sebagai HD biasa dan mungkin menjadi SDR.'
+              : 'ℹ️ Video ini SDR (bukan HDR). Diproses sebagai HD biasa.';
+          void sendText(sock, jid, text);
+        };
         let hdrNoticeSent = false;
         const repack = (source, target) => repackVideo(source, target, {
           preserveHdr,
@@ -254,7 +270,7 @@ export function createMessageHandler({
           onSizePlan: fields => log.info?.(fields, 'HEVC output size budget'),
           onVideoStage: update => {
             if (update.stage === 'attempt') {
-              if (update.hdrSource && !hdrNoticeSent) {
+              if (update.hdrSource && !hdrAuto && !hdrNoticeSent) {
                 hdrNoticeSent = true;
                 void sendText(sock, jid, 'Mod HDR Preserve dimatikan. Mod HD biasa mungkin menukar HDR kepada SDR.');
               }
@@ -281,12 +297,14 @@ export function createMessageHandler({
         const parts = await splitVideo(input, dir, { segmentSeconds: splitSegmentSeconds, signal });
         if (parts.length === 1) {
           metrics = await repack(input, output);
+          hdrNotice(metrics);
         } else {
           sentInParts = true;
           await sendText(sock, jid, `✂️ Video panjang dipecah kepada ${parts.length} bahagian. Hantar satu per satu.`);
           for (const [index, part] of parts.entries()) {
             const target = path.join(dir, `out-${index}.mp4`);
             metrics = await repack(part, target);
+            if (index === 0) hdrNotice(metrics);
             if (metrics.output.bytes > maxOutputBytes) {
               throw new VideoError('upload', 'output_limit', 'Output exceeds the upload size limit.', {
                 outputBytes: metrics.output.bytes, limitBytes: maxOutputBytes

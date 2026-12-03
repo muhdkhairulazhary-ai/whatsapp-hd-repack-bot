@@ -11,7 +11,15 @@ export function createHdrPreferences(env = process.env, command) {
   const field = jid => 'shelby:preferences:hdr:' + createHmac('sha256', key).update('hdr-v1\0' + jid).digest('hex');
   const run = command ?? redisCommand(endpoint.href, env.BAILEYS_AUTH_REDIS_TOKEN.trim());
   return {
-    async get(jid) { return await run(['GET', field(jid)]) === '1'; },
-    async set(jid, enabled) { await run(enabled ? ['SET', field(jid), '1'] : ['DEL', field(jid)]); }
+    // Stored values: '1' = on, 'auto' = auto, absent = off.
+    async getMode(jid) {
+      const value = await run(['GET', field(jid)]);
+      return value === '1' ? 'on' : value === 'auto' ? 'auto' : 'off';
+    },
+    async setMode(jid, mode) {
+      await run(mode === 'off' ? ['DEL', field(jid)] : ['SET', field(jid), mode === 'auto' ? 'auto' : '1']);
+    },
+    async get(jid) { return await this.getMode(jid) === 'on'; },
+    async set(jid, enabled) { await this.setMode(jid, enabled ? 'on' : 'off'); }
   };
 }
