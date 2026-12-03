@@ -90,6 +90,9 @@ By default anyone who messages the bot is served. Set `BOT_ALLOWED_NUMBERS` to a
 ## Fix flat colours on iPhone HDR clips (optional)
 
 In standard mode (`.hdr off`) an HLG or HDR10 iPhone clip is re-encoded as 8-bit SDR. Without tone mapping the colours can look flat and washed out. Set `BOT_TONEMAP_SDR=1` to convert HLG/PQ sources to BT.709 (Hable tone mapping) and tag the output as BT.709. SDR sources are not affected, and HDR Preserve (`.hdr on`) is not affected either. It needs an FFmpeg build with `zscale` (the Docker image's FFmpeg has it; check with `ffmpeg -filters | grep zscale`). It uses more CPU and time per clip, which matters on a free Render instance, so it is off by default.
+## Split long videos into clips (optional)
+
+The bot normally rejects videos longer than 60 seconds. Set `BOT_SPLIT_SECONDS` to a whole number from 5 to 60 and a longer video is cut into clips of about that length, processed one by one, and sent back as several videos in order. A video that is not longer than the value is handled as before. Cuts are made at keyframes without re-encoding, so clips can be a little longer or shorter than requested, and a clip that still goes over 60 seconds is rejected. At most 10 clips are produced. The input size limit (`BAILEYS_MAX_INPUT_BYTES`) still applies. WhatsApp's own Status clip length can change, so check the current length in the app and choose the value yourself. Leave it unset (or `0`) to turn splitting off.
 
 ## Video limits and troubleshooting
 

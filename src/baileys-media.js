@@ -14,6 +14,7 @@ import { detectImageFormat, processImage } from './shelby-image.js';
 import { HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, mediaMemoryPressure, memorySnapshot, timeStage } from './runtime-diagnostics.js';
 import { createEncodingProgress, createVideoProgress } from './video-progress.js';
 import { repackVideo, VideoError } from './ffmpeg.js';
+import { parseSplitSeconds, splitVideo } from './video-split.js';
 
 export const MAX_STATUS_INPUT_BYTES = 150_000_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
@@ -79,9 +80,11 @@ export function createMessageHandler({
   maxOutputBytes = Number(process.env.BAILEYS_MAX_OUTPUT_BYTES ?? MAX_STATUS_INPUT_BYTES),
   downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
   readMemory = memorySnapshot, progressOptions, telemetry,
-  allowedNumbers = process.env.BOT_ALLOWED_NUMBERS
+  allowedNumbers = process.env.BOT_ALLOWED_NUMBERS,
+  splitSeconds = process.env.BOT_SPLIT_SECONDS
 }) {
   const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers));
+  const splitSegmentSeconds = parseSplitSeconds(splitSeconds);
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > MAX_STATUS_INPUT_BYTES) {
     throw new Error('BAILEYS_MAX_INPUT_BYTES must be an integer between 1 and 150000000.');
   }
@@ -234,6 +237,7 @@ export function createMessageHandler({
       let output = path.join(dir, 'output.mp4');
       let mimetype = 'video/mp4';
       let metrics;
+      let sentInParts = false;
       if (image) {
         const result = await timeStage('image', timing, () => processImage(input, dir, imageFormat, signal));
         ({ path: output, mimetype, metrics } = result);
@@ -243,13 +247,15 @@ export function createMessageHandler({
           try { preserveHdr = await accounts.getHdr(await accountAddress(sock, msg.key, jid)); }
           catch { throw new VideoError('validation', 'hdr_preference_unavailable', 'Could not read HDR preference.'); }
         }
-        metrics = await repackVideo(input, output, {
+        let hdrNoticeSent = false;
+        const repack = (source, target) => repackVideo(source, target, {
           preserveHdr,
           statusVideo: true, signal, onStage: timing, inputBytes: bytes, readMemory, maxOutputBytes,
           onSizePlan: fields => log.info?.(fields, 'HEVC output size budget'),
           onVideoStage: update => {
             if (update.stage === 'attempt') {
-              if (update.hdrSource && update.attempt === 1) {
+              if (update.hdrSource && !hdrNoticeSent) {
+                hdrNoticeSent = true;
                 void sendText(sock, jid, 'Mod HDR Preserve dimatikan. Mod HD biasa mungkin menukar HDR kepada SDR.');
               }
               progress?.startAttempt(update);
@@ -272,6 +278,31 @@ export function createMessageHandler({
             log.info?.(fields, 'FFmpeg progress');
           }
         });
+        const parts = await splitVideo(input, dir, { segmentSeconds: splitSegmentSeconds, signal });
+        if (parts.length === 1) {
+          metrics = await repack(input, output);
+        } else {
+          sentInParts = true;
+          await sendText(sock, jid, `✂️ Video panjang dipecah kepada ${parts.length} bahagian. Hantar satu per satu.`);
+          for (const [index, part] of parts.entries()) {
+            const target = path.join(dir, `out-${index}.mp4`);
+            metrics = await repack(part, target);
+            if (metrics.output.bytes > maxOutputBytes) {
+              throw new VideoError('upload', 'output_limit', 'Output exceeds the upload size limit.', {
+                outputBytes: metrics.output.bytes, limitBytes: maxOutputBytes
+              });
+            }
+            if (signal.aborted) throw new VideoError('upload', 'timeout', 'Media job timed out.');
+            stage = 'upload';
+            progress?.update('sending');
+            await timeStage('upload', timing, () => sendProcessedMedia(sock, jid, {
+              path: target, mimetype, image: false, width: metrics.output.width, height: metrics.output.height
+            }, { signal, privateLogger }));
+            await rm(target, { force: true }).catch(() => {});
+            await rm(part, { force: true }).catch(() => {});
+            stage = 'ffmpeg';
+          }
+        }
       }
       log.info?.({ ...metrics, kind: image ? 'image' : 'video', elapsedMs: Date.now() - started }, 'Media processing completed');
       stage = 'upload';
@@ -283,9 +314,11 @@ export function createMessageHandler({
       if (signal.aborted) throw new VideoError(stage, 'timeout', 'Media job timed out.');
       progress?.update('sending');
       observation?.update({ stage: 'sending', outputBytes: metrics.output.bytes, percent: null, etaSeconds: null });
-      await timeStage('upload', timing, () => sendProcessedMedia(sock, jid, {
-        path: output, mimetype, image, width: metrics.output.width, height: metrics.output.height
-      }, { signal, privateLogger }));
+      if (!sentInParts) {
+        await timeStage('upload', timing, () => sendProcessedMedia(sock, jid, {
+          path: output, mimetype, image, width: metrics.output.width, height: metrics.output.height
+        }, { signal, privateLogger }));
+      }
       observation?.finish('success');
       if (!signal.aborted) progress?.finish('completed');
       else progress?.close();
