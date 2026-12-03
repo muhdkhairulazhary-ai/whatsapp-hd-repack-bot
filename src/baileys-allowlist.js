@@ -4,7 +4,7 @@ import { jidNormalizedUser } from '@whiskeysockets/baileys';
 // digit strings, or null when the list is empty (everyone allowed).
 export function parseAllowedNumbers(value) {
   if (typeof value !== 'string') return null;
-  const numbers = value.split(/[,;\s]+/).map(item => item.replace(/\D/g, '')).filter(item => item.length >= 6 && item.length <= 15);
+  const numbers = value.split(/[,;\n]+/).map(item => item.replace(/\D/g, '')).filter(item => item.length >= 6 && item.length <= 15);
   return numbers.length ? new Set(numbers) : null;
 }
 
