@@ -91,6 +91,10 @@ By default anyone who messages the bot is served. Set `BOT_ALLOWED_NUMBERS` to a
 
 The bot normally rejects videos longer than 60 seconds. Set `BOT_SPLIT_SECONDS` to a whole number from 5 to 60 and a longer video is cut into clips of about that length, processed one by one, and sent back as several videos in order. A video that is not longer than the value is handled as before. Cuts are made at keyframes without re-encoding, so clips can be a little longer or shorter than requested, and a clip that still goes over 60 seconds is rejected. At most 10 clips are produced. The input size limit (`BAILEYS_MAX_INPUT_BYTES`) still applies. WhatsApp's own Status clip length can change, so check the current length in the app and choose the value yourself. Leave it unset (or `0`) to turn splitting off.
 
+## Cleaner clouds and gradients on HEVC clips
+
+HEVC sources are re-encoded with a fast x264 preset to fit the free-tier CPU and memory. The encoder now keeps its deblocking filter and light adaptive quantization on, which removes most of the blocky look in skies and other flat areas at almost no extra time. If you still see blocks and can wait longer, set `BOT_X264_PRESET=superfast` (about 1.6x slower, noticeably cleaner) or `veryfast` (about 2x slower). The default is `ultrafast`. Longer encodes risk the job timeout on a free instance, so raise it gradually.
+
 ## Video limits and troubleshooting
 
 The Baileys bot accepts MP4 and MOV files up to **150 MB (150,000,000 bytes)** and **60 seconds**, including iPhone HEVC. For large clips or to preserve the source, send the video as a **document** in WhatsApp. The bot streams downloads to temporary storage, processes one video at a time, and uploads the MP4 from disk. WhatsApp can apply its own transfer limits before the bot receives a file.
