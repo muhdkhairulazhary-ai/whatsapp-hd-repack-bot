@@ -383,7 +383,12 @@ export function createMessageHandler({
       }
       if (isAllowedSender && !(await isAllowedSender(sock, messageKey, jid))) {
         // Stay silent: replying to strangers is what gets accounts flagged.
-        if (trace) diagnostic('filtered', { reason: 'not_allowed' });
+        if (trace) {
+          const who = await isAllowedSender.resolve(sock, messageKey, jid);
+          // The LID is printed only on request, to copy into BOT_ALLOWED_NUMBERS as lid:<digits>.
+          diagnostic('filtered', { reason: 'not_allowed', resolved: Boolean(who.phone),
+            ...(process.env.BOT_ALLOWED_LOG_LID === '1' && who.lid && { lid: who.lid }) });
+        }
         continue;
       }
       if (key) {
