@@ -28,6 +28,15 @@ export function createBaileysHandler(connection, token) {
       return res.end();
     }
     if (pathname === '/health' && req.method === 'GET') return json(200, { status: 'ok' });
+    if (pathname === '/ready' && (req.method === 'GET' || req.method === 'HEAD')) {
+      // 503 while WhatsApp is not linked or connected, so an uptime monitor can alert on it.
+      const ready = Boolean(connection.connected);
+      if (req.method === 'HEAD') {
+        res.writeHead(ready ? 200 : 503, { 'content-type': 'application/json' });
+        return res.end();
+      }
+      return json(ready ? 200 : 503, { status: ready ? 'ok' : 'disconnected' });
+    }
     return json(404, { error: 'Not found' });
   };
 }
