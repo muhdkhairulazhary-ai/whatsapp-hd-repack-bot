@@ -49,6 +49,22 @@ export function createAccountStore(directory, hdrPreferences) {
       await operations.get(key);
       return (await read(key)).hdr === true;
     },
+    async getHdrMode(jid) {
+      if (hdrPreferences?.getMode) return hdrPreferences.getMode(jid);
+      if (hdrPreferences) return (await hdrPreferences.get(jid)) ? 'on' : 'off';
+      const key = keyFor(jid);
+      await operations.get(key);
+      const { hdr } = await read(key);
+      return hdr === true ? 'on' : hdr === 'auto' ? 'auto' : 'off';
+    },
+    async setHdrMode(jid, mode) {
+      if (hdrPreferences?.setMode) return hdrPreferences.setMode(jid, mode);
+      if (hdrPreferences) return hdrPreferences.set(jid, mode === 'on');
+      return update(jid, account => {
+        account.hdr = mode === 'on' ? true : mode === 'auto' ? 'auto' : false;
+        return { changed: true };
+      });
+    },
     async setHdr(jid, enabled) {
       if (hdrPreferences) return hdrPreferences.set(jid, enabled);
       return update(jid, account => {

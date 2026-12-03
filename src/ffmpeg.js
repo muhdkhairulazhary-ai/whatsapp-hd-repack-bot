@@ -293,13 +293,18 @@ function hdrPacketFingerprint(file, track, signal) {
   ], { stage: 'verification', timeoutMs: 30_000, hashOutput: true, signal });
 }
 
+function hdrRemuxCompatible(video, audio) {
+  const hasDolbyVision = dolbyVision(video);
+  return !(video.codec_name !== 'hevc' || video.profile !== 'Main 10' || video.pix_fmt !== 'yuv420p10le' ||
+      !hdrTransfers.has(video.color_transfer) || video.color_primaries !== 'bt2020' ||
+      !['bt2020nc', 'bt2020c'].includes(video.color_space) || !/^(hvc1|hev1)$/.test(video.codec_tag_string) ||
+      !standardRotation(video) || (hasDolbyVision && !compatibleDolbyVision84(video)) || (audio && !compatibleAudio(audio)));
+}
+
 async function remuxHdr(inputPath, outputPath, input, { signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes }) {
   const { video, audio } = input;
   const hasDolbyVision = dolbyVision(video);
-  if (video.codec_name !== 'hevc' || video.profile !== 'Main 10' || video.pix_fmt !== 'yuv420p10le' ||
-      !hdrTransfers.has(video.color_transfer) || video.color_primaries !== 'bt2020' ||
-      !['bt2020nc', 'bt2020c'].includes(video.color_space) || !/^(hvc1|hev1)$/.test(video.codec_tag_string) ||
-      !standardRotation(video) || (hasDolbyVision && !compatibleDolbyVision84(video)) || (audio && !compatibleAudio(audio))) {
+  if (!hdrRemuxCompatible(video, audio)) {
     throw new VideoError('validation', 'hdr_unsupported', 'HDR preservation requires a compatible Main 10 HLG, HDR10 or Dolby Vision 8.4 source.');
   }
   onVideoStage?.({ stage: 'attempt', videoMode: 'copy', durationSeconds: input.duration, attempt: 1,
@@ -372,10 +377,20 @@ export async function repackVideo(inputPath, outputPath, {
     }
   }
 
-  if (statusVideo && preserveHdr && isHdrCandidate(input.video)) {
-    return remuxHdr(inputPath, outputPath, input, {
-      signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes
-    });
+  const hdrSource = isHdrCandidate(input.video);
+  if (statusVideo && preserveHdr && hdrSource) {
+    // 'auto' keeps HDR only when the source can be remuxed and verified, otherwise it falls through
+    // to the standard SDR-safe path so the user still gets a video.
+    if (preserveHdr !== 'auto') {
+      return remuxHdr(inputPath, outputPath, input, { signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes });
+    }
+    if (hdrRemuxCompatible(input.video, input.audio)) {
+      try {
+        return await remuxHdr(inputPath, outputPath, input, { signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes });
+      } catch (error) {
+        if (!(error instanceof VideoError) || !['hdr_metadata_changed', 'hdr_unsupported'].includes(error.reason)) throw error;
+      }
+    }
   }
 
   if (statusVideo) {
@@ -443,7 +458,7 @@ export async function repackVideo(inputPath, outputPath, {
         const metadata = await probeVideo(outputPath, true, signal, 'verification');
         verifyStatusVideo(input, metadata, !fallback && standardRotation(input.video));
         return {
-          videoMode, audioMode,
+          videoMode, audioMode, hdrSource,
           input: mediaMetrics(input, inputBytes ?? (await stat(inputPath)).size),
           output: mediaMetrics(metadata, output.size)
         };
