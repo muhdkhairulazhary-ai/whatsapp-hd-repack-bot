@@ -283,11 +283,13 @@ function isHdrCandidate(video) {
 
 function hdrPacketFingerprint(file, track, signal) {
   // Packet hashes cover the Dolby Vision RPU and other embedded HEVC metadata.
-  // Timing and AAC priming are compared without decoding any frames.
+  // Timing and AAC priming are compared without decoding any frames. Per-packet duration_time is
+  // left out: pts and dts of every packet already pin the timing, and the MP4 muxer recomputes the
+  // duration of the last packet (iPhone MOV audio 0.017846 s became 0.018503 s with identical bytes).
   return runTool('ffprobe', [
     '-v', 'error', '-threads', '1', '-protocol_whitelist', 'file', '-f', 'mov',
     '-select_streams', String(track.index), '-show_packets', '-show_data_hash', 'sha256',
-    '-show_entries', 'packet=pts_time,dts_time,duration_time,data_hash:packet_side_data=side_data_type,skip_samples,discard_padding', '-of', 'compact=p=0', file
+    '-show_entries', 'packet=pts_time,dts_time,data_hash:packet_side_data=side_data_type,skip_samples,discard_padding', '-of', 'compact=p=0', file
   ], { stage: 'verification', timeoutMs: 30_000, hashOutput: true, signal });
 }
 
