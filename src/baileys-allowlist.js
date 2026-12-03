@@ -1,11 +1,18 @@
 import { jidNormalizedUser } from '@whiskeysockets/baileys';
 
-// Parses BOT_ALLOWED_NUMBERS ("60123456789, +60 12-345 6789"). Returns a Set of
-// digit strings, or null when the list is empty (everyone allowed).
+// Parses BOT_ALLOWED_NUMBERS ("60123456789, +60 12-345 6789, lid:123456789012345").
+// Returns a Set (phone digits, or "lid:<digits>"), or null when empty (everyone allowed).
 export function parseAllowedNumbers(value) {
   if (typeof value !== 'string') return null;
-  const numbers = value.split(/[,;\n]+/).map(item => item.replace(/\D/g, '')).filter(item => item.length >= 6 && item.length <= 15);
-  return numbers.length ? new Set(numbers) : null;
+  const entries = [];
+  for (const raw of value.split(/[,;\n]+/)) {
+    const isLid = /^\s*lid:/i.test(raw);
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 6 || digits.length > 20) continue;
+    if (isLid) entries.push(`lid:${digits}`);
+    else if (digits.length <= 15) entries.push(digits);
+  }
+  return entries.length ? new Set(entries) : null;
 }
 
 function phoneDigits(jid) {
@@ -18,19 +25,24 @@ function phoneDigits(jid) {
 
 // Resolves the sender's phone number from a phone JID or a LID (via the
 // authenticated alternate address or Baileys' LID mapping) and checks the list.
+// A LID can also be listed directly as "lid:<digits>".
 export function createSenderFilter(allowed) {
   if (!allowed) return null;
-  return async function isAllowedSender(sock, key, jid) {
+  async function resolve(sock, key, jid) {
     const direct = phoneDigits(jid);
-    if (direct) return allowed.has(direct);
-    const candidates = [phoneDigits(key?.remoteJidAlt), phoneDigits(key?.participantAlt)].filter(Boolean);
-    if (!candidates.length && jid.endsWith('@lid')) {
-      try {
-        const mapped = await sock?.signalRepository?.lidMapping?.getPNForLID(jid);
-        const digits = phoneDigits(mapped);
-        if (digits) candidates.push(digits);
-      } catch { /* unresolved LID is treated as not allowed */ }
+    if (direct) return { phone: direct };
+    const lid = /^(\d+)@lid$/.exec(jid || '')?.[1];
+    let phone = phoneDigits(key?.remoteJidAlt) || phoneDigits(key?.participantAlt);
+    if (!phone && lid) {
+      try { phone = phoneDigits(await sock?.signalRepository?.lidMapping?.getPNForLID(jid)); }
+      catch { /* unresolved LID is checked by its LID only */ }
     }
-    return candidates.some(number => allowed.has(number));
-  };
+    return { phone, lid };
+  }
+  async function isAllowedSender(sock, key, jid) {
+    const { phone, lid } = await resolve(sock, key, jid);
+    return Boolean((phone && allowed.has(phone)) || (lid && allowed.has(`lid:${lid}`)));
+  }
+  isAllowedSender.resolve = resolve;
+  return isAllowedSender;
 }

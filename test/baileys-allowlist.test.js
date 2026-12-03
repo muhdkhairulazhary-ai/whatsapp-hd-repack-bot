@@ -32,3 +32,12 @@ test('unresolved or failing LID lookups are denied', async () => {
   const sock = { signalRepository: { lidMapping: { getPNForLID: async () => { throw new Error('x'); } } } };
   assert.equal(await filter(sock, {}, '111@lid'), false);
 });
+
+test('a LID can be listed directly and unresolved LIDs report no phone', async () => {
+  const set = parseAllowedNumbers('60123456789, lid:123456789012345');
+  assert.ok(set.has('lid:123456789012345'));
+  const filter = createSenderFilter(set);
+  assert.equal(await filter({}, {}, '123456789012345@lid'), true);
+  assert.equal(await filter({}, {}, '999999999999999@lid'), false);
+  assert.deepEqual(await filter.resolve({}, {}, '999999999999999@lid'), { phone: '', lid: '999999999999999' });
+});
