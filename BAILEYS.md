@@ -87,6 +87,9 @@ The log shows `Using configured WhatsApp Web version` or `Using latest WhatsApp 
 ## Restrict the bot to specific numbers
 
 By default anyone who messages the bot is served. Set `BOT_ALLOWED_NUMBERS` to a comma separated list of phone numbers (country code, digits only, for example `60123456789,60198765432`) and everyone else is ignored silently, with no reply. WhatsApp may identify senders by LID instead of phone number. The bot resolves the number through the message's alternate address or Baileys' LID mapping, and a sender whose number cannot be resolved is denied. Leave the variable unset to allow everyone.
+## Fix flat colours on iPhone HDR clips (optional)
+
+In standard mode (`.hdr off`) an HLG or HDR10 iPhone clip is re-encoded as 8-bit SDR. Without tone mapping the colours can look flat and washed out. Set `BOT_TONEMAP_SDR=1` to convert HLG/PQ sources to BT.709 (Hable tone mapping) and tag the output as BT.709. SDR sources are not affected, and HDR Preserve (`.hdr on`) is not affected either. It needs an FFmpeg build with `zscale` (the Docker image's FFmpeg has it; check with `ffmpeg -filters | grep zscale`). It uses more CPU and time per clip, which matters on a free Render instance, so it is off by default.
 
 ## Video limits and troubleshooting
 
