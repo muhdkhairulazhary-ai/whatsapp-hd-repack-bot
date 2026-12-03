@@ -22,6 +22,11 @@ export function createBaileysHandler(connection, token) {
       }
       return json(200, result);
     }
+    if (pathname === '/health' && req.method === 'HEAD') {
+      // Uptime monitors (UptimeRobot free plan) probe with HEAD.
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end();
+    }
     if (pathname === '/health' && req.method === 'GET') return json(200, { status: 'ok' });
     return json(404, { error: 'Not found' });
   };
