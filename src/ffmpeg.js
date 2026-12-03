@@ -56,37 +56,14 @@ function compatibleAudio(audio) {
   return audio?.codec_name === 'aac' && audio.profile === 'LC' && [1, 2].includes(audio.channels);
 }
 
-// Opt-in (BOT_TONEMAP_SDR): convert HLG/PQ sources to BT.709 so the standard
-// (.hdr off) path does not produce flat, washed-out colours. Needs ffmpeg with zscale.
-//   1 / simple : direct transfer + gamut conversion (brightest, most saturated; default)
-//   mobius     : tone mapped, a little darker
-//   hable      : tone mapped, darkest and least saturated (can look grey)
-export const TONEMAP_FILTERS = {
-  simple: 'zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p',
-  mobius: 'zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:param=0.3:desat=0,' +
-    'zscale=t=bt709:m=bt709:r=tv,format=yuv420p',
-  hable: 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,' +
-    'zscale=t=bt709:m=bt709:r=tv,format=yuv420p'
-};
-export const TONEMAP_FILTER = TONEMAP_FILTERS.simple;
-export function tonemapMode(value = process.env.BOT_TONEMAP_SDR) {
-  const mode = String(value ?? '').trim().toLowerCase();
-  if (mode === '1' || mode === 'simple') return 'simple';
-  return Object.hasOwn(TONEMAP_FILTERS, mode) ? mode : undefined;
-}
-
-export function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan) {
+function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan) {
   const copyVideo = !fallback && compatibleVideo(video);
   const copyAudio = !fallback && compatibleAudio(audio);
   const hevc = video.codec_name === 'hevc';
   const keepMatrix = !fallback && standardRotation(video);
   const oddSize = video.width % 2 || video.height % 2;
-  const mode = tonemapMode();
-  const tonemap = Boolean(mode) && hdrTransfers.has(video.color_transfer);
-  const filters = [...(tonemap ? [TONEMAP_FILTERS[mode]] : []), ...(oddSize ? ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] : [])];
   return {
     videoMode: copyVideo ? 'copy' : 'encode',
-    tonemap: !copyVideo && tonemap,
     audioMode: copyAudio ? 'copy' : audio ? 'encode' : 'silence',
     args: [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
@@ -97,8 +74,7 @@ export function buildStatusArgs(inputPath, outputPath, { duration, video, audio 
       ...(copyVideo ? ['-c:v', 'copy'] : [
         '-c:v', 'libx264', '-preset', hevc ? 'ultrafast' : 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
         ...(sizePlan ? ['-maxrate:v', `${sizePlan.videoKbps}k`, '-bufsize:v', `${sizePlan.bufferKbits}k`] : []),
-        ...(filters.length ? ['-vf', filters.join(',')] : []),
-        ...(tonemap ? ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'] : []),
+        ...(oddSize ? ['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] : []),
         '-fps_mode:v', 'passthrough', '-enc_time_base:v', '-1',
         '-threads:v', '1', '-x264-params', hevc ? 'rc-lookahead=0:sync-lookahead=0' : 'rc-lookahead=8:sync-lookahead=0'
       ]),
