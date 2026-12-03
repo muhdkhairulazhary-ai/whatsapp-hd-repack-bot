@@ -1,81 +1,97 @@
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { config } from './config.js';
+import { VideoError, parseProbe, planEncode, buildFfmpegArgs } from './encode-plan.js';
 
-export function buildFfmpegArgs(inputPath, outputPath) {
-  return [
-    '-hide_banner', '-loglevel', 'error', '-y',
-    '-i', inputPath,
-    '-map', '0:v:0', '-map', '0:a:0?',
-    '-vf', `scale=w='min(${config.videoMaxWidth},iw)':h='min(${config.videoMaxWidth},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`,
-    '-c:v', 'libx264', '-preset', 'veryfast',
-    '-crf', String(config.videoCrf),
-    '-maxrate', config.videoMaxrate, '-bufsize', '3600k',
-    '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac', '-b:a', config.videoAudioBitrate, '-ac', '2', '-ar', '44100',
-    '-movflags', '+faststart',
-    '-threads', '2',
-    outputPath
-  ];
+export { VideoError, buildFfmpegArgs };
+
+function abortError() {
+  const error = new Error('Cancelled');
+  error.name = 'AbortError';
+  return error;
 }
 
-function probeDuration(inputPath) {
+function runProcess(command, args, { timeoutMs, signal, stdoutLimit = 0 }) {
   return new Promise((resolve, reject) => {
-    const child = spawn('ffprobe', [
-      '-v', 'error', '-show_entries', 'format=duration',
-      '-of', 'default=noprint_wrappers=1:nokey=1', inputPath
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (signal?.aborted) return reject(abortError());
+    const child = spawn(command, args, { stdio: ['ignore', stdoutLimit ? 'pipe' : 'ignore', 'pipe'] });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error('Video inspection timed out. Try a shorter video.'));
-    }, 15000);
-    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-1000); });
-    child.once('error', error => { clearTimeout(timer); reject(new Error(`FFprobe could not start: ${error.message}`)); });
-    child.once('close', code => {
-      clearTimeout(timer);
-      const duration = Number(stdout.trim());
-      if (code !== 0 || !Number.isFinite(duration) || duration <= 0) {
-        reject(new Error(`Could not read video duration: ${stderr.slice(-500)}`));
-      } else resolve(duration);
-    });
-  });
-}
-
-export async function repackVideo(inputPath, outputPath) {
-  const duration = await probeDuration(inputPath);
-  if (duration > config.maxVideoSeconds) {
-    throw new Error(`This video is longer than the ${config.maxVideoSeconds}-second limit. Please send a shorter clip.`);
-  }
-
-  await new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', buildFfmpegArgs(inputPath, outputPath), { stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderr = '';
+    let timedOut = false;
     let settled = false;
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      finish(new Error('Video processing timed out. Try a shorter video.'));
-    }, config.ffmpegTimeoutMs);
+    let timer;
 
-    function finish(error) {
+    function finish(error, value) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      error ? reject(error) : resolve();
+      signal?.removeEventListener('abort', onAbort);
+      error ? reject(error) : resolve(value);
+    }
+    function onAbort() {
+      child.kill('SIGKILL');
+      finish(abortError());
     }
 
+    timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.stdout?.on('data', chunk => { if (stdout.length < stdoutLimit) stdout += chunk.toString(); });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-4000); });
-    child.once('error', error => finish(new Error(`FFmpeg could not start: ${error.message}`)));
-    child.once('close', code => {
-      if (code === 0) finish();
-      else finish(new Error(`FFmpeg failed (code ${code}): ${stderr.slice(-1200)}`));
-    });
+    child.once('error', error => finish(new Error(`${command} could not start: ${error.message}`)));
+    child.once('close', code => finish(null, { code, stdout, stderr, timedOut }));
   });
+}
+
+async function probeVideo(inputPath, signal) {
+  const result = await runProcess('ffprobe', [
+    '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', inputPath
+  ], { timeoutMs: 15000, signal, stdoutLimit: 1_000_000 });
+  if (result.timedOut) throw new VideoError('Video inspection timed out. Try a shorter video.');
+  if (result.code !== 0) throw new VideoError('Could not read this video. Please send a valid MP4 or MOV file.', result.stderr.slice(-500));
+  let data;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    throw new VideoError('Could not read this video. Please send a valid MP4 or MOV file.');
+  }
+  return parseProbe(data);
+}
+
+/**
+ * Repacks `inputPath` into an MP4 (H.264 + AAC) at `outputPath`.
+ * Remuxes without re-encoding when the source is already compatible.
+ *
+ * options: maxBytes, maxSeconds, maxLongEdge, crf, maxrate, audioBitrate,
+ *          preset, threads, timeoutMs, signal
+ * Returns { size, mode } where mode is 'copy' or 'encode'.
+ */
+export async function repackVideo(inputPath, outputPath, options) {
+  const settings = { timeoutMs: 180000, ...options };
+  const info = await probeVideo(inputPath, settings.signal);
+  let plan = planEncode(info, settings);
+
+  for (;;) {
+    const result = await runProcess('ffmpeg', buildFfmpegArgs(inputPath, outputPath, plan, settings), {
+      timeoutMs: settings.timeoutMs,
+      signal: settings.signal
+    });
+    if (result.timedOut) throw new VideoError('Video processing timed out. Try a shorter video.');
+    if (result.code === 0) break;
+    if (plan.mode === 'copy') {
+      // Remux failed (odd stream layout); fall back to a normal re-encode.
+      plan = planEncode(info, { ...settings, allowCopy: false });
+      continue;
+    }
+    throw new Error(`FFmpeg failed (code ${result.code}): ${result.stderr.slice(-1200)}`);
+  }
 
   const output = await stat(outputPath);
   if (!output.size) throw new Error('FFmpeg produced an empty output file.');
-  if (output.size > config.maxOutputBytes) throw new Error('Processed video is still too large to send. Try a shorter or smaller source video.');
-  return output.size;
+  if (settings.maxBytes && output.size > settings.maxBytes) {
+    throw new VideoError('Processed video is still too large to send. Try a shorter or smaller source video.');
+  }
+  return { size: output.size, mode: plan.mode };
 }

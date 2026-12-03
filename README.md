@@ -11,7 +11,10 @@ This project uses the official Meta WhatsApp Cloud API only. It does not automat
 - WhatsApp Cloud API webhook (GET verification and POST signature validation).
 - Secure media download from Meta over HTTPS with host validation and an input-size cap.
 - FFmpeg conversion to H.264/AAC MP4, yuv420p, fast-start metadata and aspect-ratio-preserving scale.
-- CRF and bitrate caps to reduce file size while retaining practical quality.
+- Videos that are already H.264 + AAC (and within the size and resolution limits) are remuxed with `-c copy`: no quality loss and almost instant.
+- Otherwise the video is re-encoded at the highest bitrate that still fits the output size limit (default 16 MiB), so short clips stay close to full HD.
+- A shared job queue runs one FFmpeg job at a time and rejects extra work when the line is full, so small instances do not run out of memory.
+- Optional allow-list (`ALLOWED_NUMBERS`) so only your own number can use the bot.
 - Sends the processed video back to the original sender.
 - HELP, PING and STATUS commands.
 - Per-job temporary directory, restrictive file permissions and cleanup in a `finally` block.
@@ -57,8 +60,11 @@ In the service dashboard, open **Environment** and add these values. Use the act
 | `VERIFY_TOKEN` | A long random string you create; this is not your Meta access token |
 | `NODE_ENV` | `production` |
 | `PORT` | `3000` (Render may inject its own PORT; the app respects it) |
+| `ALLOWED_NUMBERS` | Recommended: your WhatsApp number(s) with country code, digits only, comma separated (for example `60123456789`). Messages from other numbers are ignored. Empty means anyone can use the bot. |
 
-Optional limits (defaults shown): `MAX_INPUT_BYTES=16777216`, `MAX_OUTPUT_BYTES=16777216`, `MAX_VIDEO_SECONDS=300`, `FFMPEG_TIMEOUT_MS=180000`, `VIDEO_MAX_WIDTH=1280`, `VIDEO_CRF=28`, `VIDEO_MAXRATE=1800k`, `VIDEO_AUDIO_BITRATE=96k`.
+Optional limits (defaults shown): `MAX_INPUT_BYTES=16777216`, `MAX_OUTPUT_BYTES=16777216`, `MAX_VIDEO_SECONDS=300`, `FFMPEG_TIMEOUT_MS=180000`, `VIDEO_MAX_WIDTH=1920` (longer side in pixels), `VIDEO_CRF=23`, `VIDEO_MAXRATE=6000k`, `VIDEO_AUDIO_BITRATE=96k`, `MAX_CONCURRENT_JOBS=1`, `MAX_QUEUED_JOBS=5`.
+
+If you set `VIDEO_MAX_WIDTH`, `VIDEO_CRF` or `VIDEO_MAXRATE` in Render earlier (for example the old defaults 1280 / 28 / 1800k), update or remove them, otherwise the old, lower quality stays in effect.
 
 After saving environment variables, trigger a redeploy if Render does not do it automatically.
 
@@ -108,10 +114,12 @@ Never commit `.env`.
 
 - Input is capped at 16 MiB by default; output is capped at 16 MiB by default. Change the environment values only after checking the current WhatsApp Cloud API media limits for your account and message type.
 - The bot accepts common video MIME types (MP4, MOV, 3GP, AVI and WebM); actual FFmpeg decoder support depends on the container image's FFmpeg build.
-- Output is scaled down only when necessary, never upscaled, and the original aspect ratio is retained. Even dimensions are used for yuv420p compatibility.
-- CRF 28 with a 1,800 kbit/s video max rate and 96 kbit/s AAC audio are sensible size-conscious defaults, not a guarantee of a particular quality or output size.
-- Jobs run in the web process. Render free instances may sleep, restart, or have limited CPU/RAM and request-processing capacity; long videos can time out or be interrupted. Keep videos short and small. For reliable production workloads, use a paid always-on service and a durable job queue/worker.
-- Temporary files are written under the operating system temp directory and removed after each job. Render's local filesystem is ephemeral; do not use it as permanent storage.
+- Output is scaled down only when necessary (the longer side is limited by `VIDEO_MAX_WIDTH`), never upscaled, and the original aspect ratio is retained. A 1080x1920 portrait video stays 1080x1920. Even dimensions are used for yuv420p compatibility.
+- Re-encoding uses CRF 23 and a bitrate cap that is calculated from the video length so the file fits `MAX_OUTPUT_BYTES`. Long videos get a lower cap (and 1280 px on the long side when the cap is below about 2.5 Mbit/s). A 10-30 second clip keeps much more detail than a 2-minute clip. This is not a guarantee of a particular quality.
+- HDR / 10-bit sources (for example some iPhone HLG videos) are converted to standard 8-bit SDR without tone mapping, so colours can look flatter. Record in SDR/"Most Compatible" if that matters.
+- Jobs run in the web process, one at a time (`MAX_CONCURRENT_JOBS`); up to `MAX_QUEUED_JOBS` more wait in line and the rest get a "busy" reply. Render free instances may sleep, restart, or have limited CPU/RAM and request-processing capacity; long videos can time out or be interrupted. Keep videos short and small. For reliable production workloads, use a paid always-on service and a durable job queue/worker.
+- Temporary files are written under the operating system temp directory and removed after each job. Leftovers from a crash are cleared at startup and hourly. Render's local filesystem is ephemeral; do not use it as permanent storage.
+- The web converter (`/api/convert`) stops FFmpeg if the browser tab is closed.
 
 ## Security
 
@@ -120,7 +128,8 @@ Never commit `.env`.
 - Uses generated filenames, private temporary directories and file mode `0600`.
 - Does not log access tokens or media URLs.
 - Keep all credentials in Render environment variables or a local untracked `.env` file. Rotate any token that has been accidentally exposed.
-- The webhook responds quickly and processes messages asynchronously. For high-volume deployments, add a durable queue and webhook deduplication.
+- Set `ALLOWED_NUMBERS` so strangers who find the number cannot use your server's CPU.
+- The webhook responds quickly and processes messages asynchronously. The queue is in memory only; for high-volume deployments, add a durable queue and webhook deduplication.
 
 ## Tests
 
@@ -130,7 +139,7 @@ Run:
 npm test
 ```
 
-The tests cover webhook signature validation, allowed media URL hosts and command parsing. They do not make live calls to Meta or test a deployed Render service.
+The tests cover webhook signature validation, the sender allow-list, allowed media URL hosts, command parsing, the job queue, the remux/re-encode planner and temp-file cleanup. When `ffmpeg` and `ffprobe` are installed they also run real conversions (skipped otherwise). They do not make live calls to Meta or test a deployed Render service.
 
 ## Troubleshooting
 
@@ -138,7 +147,9 @@ The tests cover webhook signature validation, allowed media URL hosts and comman
 - **Webhook returns 401:** check `APP_SECRET`; do not use the WhatsApp access token in this field.
 - **Media download fails:** check token permissions, token expiry, media ID, and that the WhatsApp app is subscribed to `messages`.
 - **Could not process video:** try a shorter MP4. Check Render logs for FFmpeg errors; do not share logs containing secrets.
-- **Video too large:** lower `VIDEO_MAX_WIDTH`, increase `VIDEO_CRF` (for example 30–32), or use a shorter source clip.
+- **Video too large / too long to fit:** send a shorter clip. The bitrate is already lowered automatically to fit `MAX_OUTPUT_BYTES`.
+- **Bot says it is busy:** another video is being processed and the line is full; try again in a minute.
+- **Processing times out:** free instances have very little CPU. Lower `VIDEO_MAX_WIDTH` (for example 1280) or upgrade the instance.
 - **Bot stops responding:** a free Render instance may be waking from sleep or may have restarted. Check the service health endpoint and Render logs.
 
 ## License

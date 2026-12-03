@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { parseAllowedNumbers } from './security.js';
 
 function required(name) {
   const value = process.env[name];
@@ -26,10 +27,16 @@ export const config = {
   maxOutputBytes: number('MAX_OUTPUT_BYTES', 16 * 1024 * 1024, 1024, 100 * 1024 * 1024),
   maxVideoSeconds: number('MAX_VIDEO_SECONDS', 300, 1, 3600),
   ffmpegTimeoutMs: number('FFMPEG_TIMEOUT_MS', 180000, 1000, 600000),
-  videoMaxWidth: number('VIDEO_MAX_WIDTH', 1280, 320, 3840),
-  videoCrf: number('VIDEO_CRF', 28, 18, 35),
-  videoMaxrate: process.env.VIDEO_MAXRATE || '1800k',
-  videoAudioBitrate: process.env.VIDEO_AUDIO_BITRATE || '96k'
+  // Limit for the LONGER side of the video in pixels (1920 = full HD, also for 9:16).
+  videoMaxWidth: number('VIDEO_MAX_WIDTH', 1920, 320, 3840),
+  videoCrf: number('VIDEO_CRF', 23, 18, 35),
+  // Upper bound only: the real cap is lowered automatically to fit MAX_OUTPUT_BYTES.
+  videoMaxrate: process.env.VIDEO_MAXRATE || '6000k',
+  videoAudioBitrate: process.env.VIDEO_AUDIO_BITRATE || '96k',
+  // Comma-separated WhatsApp numbers (digits, country code, no +). Empty = anyone.
+  allowedNumbers: parseAllowedNumbers(process.env.ALLOWED_NUMBERS),
+  maxConcurrentJobs: number('MAX_CONCURRENT_JOBS', 1, 1, 4),
+  maxQueuedJobs: number('MAX_QUEUED_JOBS', 5, 0, 50)
 };
 
 export function assertConfigured() {
