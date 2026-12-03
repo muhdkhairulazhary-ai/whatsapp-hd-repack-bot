@@ -56,11 +56,24 @@ function compatibleAudio(audio) {
   return audio?.codec_name === 'aac' && audio.profile === 'LC' && [1, 2].includes(audio.channels);
 }
 
-// Opt-in (BOT_TONEMAP_SDR=1): convert HLG/PQ sources to BT.709 so the standard
+// Opt-in (BOT_TONEMAP_SDR): convert HLG/PQ sources to BT.709 so the standard
 // (.hdr off) path does not produce flat, washed-out colours. Needs ffmpeg with zscale.
-export const TONEMAP_FILTER = 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,' +
-  'zscale=t=bt709:m=bt709:r=tv,format=yuv420p';
-const tonemapEnabled = () => process.env.BOT_TONEMAP_SDR === '1';
+//   1 / simple : direct transfer + gamut conversion (brightest, most saturated; default)
+//   mobius     : tone mapped, a little darker
+//   hable      : tone mapped, darkest and least saturated (can look grey)
+export const TONEMAP_FILTERS = {
+  simple: 'zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p',
+  mobius: 'zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:param=0.3:desat=0,' +
+    'zscale=t=bt709:m=bt709:r=tv,format=yuv420p',
+  hable: 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,' +
+    'zscale=t=bt709:m=bt709:r=tv,format=yuv420p'
+};
+export const TONEMAP_FILTER = TONEMAP_FILTERS.simple;
+export function tonemapMode(value = process.env.BOT_TONEMAP_SDR) {
+  const mode = String(value ?? '').trim().toLowerCase();
+  if (mode === '1' || mode === 'simple') return 'simple';
+  return Object.hasOwn(TONEMAP_FILTERS, mode) ? mode : undefined;
+}
 
 export function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan) {
   const copyVideo = !fallback && compatibleVideo(video);
@@ -68,8 +81,9 @@ export function buildStatusArgs(inputPath, outputPath, { duration, video, audio 
   const hevc = video.codec_name === 'hevc';
   const keepMatrix = !fallback && standardRotation(video);
   const oddSize = video.width % 2 || video.height % 2;
-  const tonemap = tonemapEnabled() && hdrTransfers.has(video.color_transfer);
-  const filters = [...(tonemap ? [TONEMAP_FILTER] : []), ...(oddSize ? ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] : [])];
+  const mode = tonemapMode();
+  const tonemap = Boolean(mode) && hdrTransfers.has(video.color_transfer);
+  const filters = [...(tonemap ? [TONEMAP_FILTERS[mode]] : []), ...(oddSize ? ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] : [])];
   return {
     videoMode: copyVideo ? 'copy' : 'encode',
     tonemap: !copyVideo && tonemap,
