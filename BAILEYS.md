@@ -71,6 +71,19 @@ The bot uses the protocol version bundled with Baileys 7.0.0-rc14. A registratio
 
 Report the last reason and numeric status code, with the approximate time of the attempt. Keep the pairing code, token, phone number, raw protocol data and credentials private. A notification processing warning during pairing is diagnostic context because Baileys uses that logger hook for all notifications.
 
+## Status 405 `socket_closed` before a pairing code appears
+
+`GET /pairing` can report `connection_failed` with `statusCode` 405 and reason `socket_closed`, and the log then shows `WhatsApp retry budget exhausted`. The WebSocket opened, but WhatsApp closed it before issuing a code. Other Baileys users have linked this status to WhatsApp rejecting the WhatsApp Web version that the pinned Baileys release announces ([Baileys issue 1939](https://github.com/WhiskeySockets/Baileys/issues/1939)). It is not confirmed for every deployment; a blocked network address can look the same.
+
+By default nothing changes. Two opt-in settings let you try another version. Set only one, redeploy, then request a new code with `/pairing?refresh=1`:
+
+| Variable | Effect |
+| --- | --- |
+| `BAILEYS_WA_VERSION` | Use exactly this version, for example `2,3000,1027934701` (three numbers, comma or dot separated). It takes precedence over the next setting. An invalid value is ignored and logged. |
+| `BAILEYS_FETCH_LATEST_VERSION` | Set to `1` to look up the latest version when the process starts. The lookup times out after 5 seconds. If it fails, the bundled version is used and the bot still starts. |
+
+The log shows `Using configured WhatsApp Web version` or `Using latest WhatsApp Web version` with the version number when an override is active. Remove the variable and redeploy to return to the bundled version. A newer version can occasionally be less stable than the bundled one, so use it only while the 405 persists. Do not retry pairing many times in a row.
+
 ## Video limits and troubleshooting
 
 The Baileys bot accepts MP4 and MOV files up to **150 MB (150,000,000 bytes)** and **60 seconds**, including iPhone HEVC. For large clips or to preserve the source, send the video as a **document** in WhatsApp. The bot streams downloads to temporary storage, processes one video at a time, and uploads the MP4 from disk. WhatsApp can apply its own transfer limits before the bot receives a file.

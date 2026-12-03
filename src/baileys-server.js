@@ -2,7 +2,10 @@
 // Run with: node src/baileys-server.js
 import 'dotenv/config';
 import makeWASocket, { useMultiFileAuthState, DisconnectReason, downloadMediaMessage } from '@whiskeysockets/baileys';
+// Namespace import so a missing optional export cannot stop the bot from starting.
+import * as baileysLibrary from '@whiskeysockets/baileys';
 import pino from 'pino';
+import { resolveWaVersion } from './baileys-version.js';
 import { mkdir } from 'node:fs/promises';
 import http from 'node:http';
 import { createDeliveryGuard } from './baileys-delivery-guard.js';
@@ -64,6 +67,8 @@ try {
 const onMessages = createMessageHandler({ downloadMediaMessage, log, privateLogger, accounts, deliveryGuard, tokenDiagnostics, studioLink: studio?.link, telemetry: admin?.telemetry });
 
 const loadRemoteAuth = createRemoteAuthLoader({ authDir, log });
+// Opt-in override for status 405 "connection failure" (see BAILEYS.md). Undefined keeps Baileys' bundled version.
+const waVersion = await resolveWaVersion({ fetchLatest: baileysLibrary.fetchLatestBaileysVersion, log });
 
 const connection = createConnectionManager({
   phone: pairingToken && /^[1-9][0-9]{5,14}$/.test(phone) ? phone : '',
@@ -76,6 +81,7 @@ const connection = createConnectionManager({
   requestPairingCode: requestConfirmedPairingCode,
   makeSocket: (auth, onNotificationError) => deliveryGuard.attach(makeWASocket({
     ...liveSocketOptions,
+    ...(waVersion ? { version: waVersion } : {}),
     auth,
     browser: pairingBrowser,
     logger: createBaileysDiagnosticLogger(privateLogger, onNotificationError, (reason, statusCode) => {
