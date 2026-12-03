@@ -56,6 +56,14 @@ function compatibleAudio(audio) {
   return audio?.codec_name === 'aac' && audio.profile === 'LC' && [1, 2].includes(audio.channels);
 }
 
+// HEVC sources use a fast preset to stay inside the CPU and memory budget. BOT_X264_PRESET can
+// trade time for quality (superfast is about 1.6x slower than ultrafast, veryfast about 2x).
+const HEVC_PRESETS = new Set(['ultrafast', 'superfast', 'veryfast']);
+export function hevcPreset(value = process.env.BOT_X264_PRESET) {
+  const preset = String(value ?? '').trim().toLowerCase();
+  return HEVC_PRESETS.has(preset) ? preset : 'ultrafast';
+}
+
 function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan) {
   const copyVideo = !fallback && compatibleVideo(video);
   const copyAudio = !fallback && compatibleAudio(audio);
@@ -72,11 +80,11 @@ function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fall
       ...(!audio ? ['-f', 'lavfi', '-t', String(duration), '-i', 'anullsrc=r=44100:cl=stereo'] : []),
       '-map', `0:${video.index}`, '-map', audio ? `0:${audio.index}` : '1:a:0',
       ...(copyVideo ? ['-c:v', 'copy'] : [
-        '-c:v', 'libx264', '-preset', hevc ? 'ultrafast' : 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-preset', hevc ? hevcPreset() : 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
         ...(sizePlan ? ['-maxrate:v', `${sizePlan.videoKbps}k`, '-bufsize:v', `${sizePlan.bufferKbits}k`] : []),
         ...(oddSize ? ['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] : []),
         '-fps_mode:v', 'passthrough', '-enc_time_base:v', '-1',
-        '-threads:v', '1', '-x264-params', hevc ? 'rc-lookahead=0:sync-lookahead=0' : 'rc-lookahead=8:sync-lookahead=0'
+        '-threads:v', '1', '-x264-params', hevc ? 'rc-lookahead=0:sync-lookahead=0:deblock=1,0,0:aq-mode=1' : 'rc-lookahead=8:sync-lookahead=0'
       ]),
       ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '44100', '-threads:a', '1']),
       '-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart', outputPath
