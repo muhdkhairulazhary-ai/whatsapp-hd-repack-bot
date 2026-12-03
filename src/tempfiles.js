@@ -19,7 +19,9 @@ export async function purgeStaleTemp(dir, { prefix = '', maxAgeMs = 10 * 60 * 10
     const target = path.join(dir, name);
     try {
       const info = await stat(target);
-      if (now - info.mtimeMs < maxAgeMs) continue;
+      // maxAgeMs <= 0 means "remove everything"; skip the age check so a file
+      // whose timestamp is slightly ahead of the clock is still removed.
+      if (maxAgeMs > 0 && now - info.mtimeMs < maxAgeMs) continue;
       await rm(target, { recursive: true, force: true });
       removed += 1;
     } catch {
