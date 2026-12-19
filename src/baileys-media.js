@@ -122,6 +122,21 @@ export function createMessageHandler({
   const sendText = (sock, jid, text) => Promise.resolve().then(() =>
     sock.sendMessage(jid, { text })).catch(() => {});
 
+  async function lidForPhone(sock, phone) {
+    const pn = `${phone}@s.whatsapp.net`;
+    const digits = value => /^(\d+)(?::\d+)?@lid$/.exec(typeof value === 'string' ? value : '')?.[1];
+    try {
+      const mapped = digits(await sock.signalRepository?.lidMapping?.getLIDForPN?.(pn));
+      if (mapped) return `lid:${mapped}`;
+    } catch { /* fall through to a WhatsApp lookup */ }
+    try {
+      const [result] = await sock.onWhatsApp?.(pn) ?? [];
+      const found = digits(result?.lid);
+      if (result?.exists && found) return `lid:${found}`;
+    } catch { /* the phone number alone is still stored */ }
+    return undefined;
+  }
+
   async function memberReply(sock, key, jid, action, argument) {
     const p = branding.prefix;
     if (!isAllowedSender) return 'Senarai nombor tidak aktif, jadi semua orang boleh guna bot. Set BOT_ALLOWED_NUMBERS dahulu.';
@@ -144,13 +159,20 @@ export function createMessageHandler({
     }
     if (!entry) return `Gunakan ${p}${action} 60123456789, ${p}${action} lid:123456789012345` + (action === 'allow' ? ` atau ${p}allow last.` : '.');
     const shown = entry.startsWith('lid:') ? `LID …${entry.slice(-4)}` : `…${entry.slice(-4)}`;
+    // WhatsApp often delivers a member's messages from their LID, which Baileys
+    // cannot always map back to the phone number. Store the LID as well.
+    const lid = entry.startsWith('lid:') ? undefined : await lidForPhone(sock, entry);
     if (action === 'allow') {
       const added = await members.add(entry);
-      if (lastDenied?.entry === entry) lastDenied = undefined;
-      return added ? `✅ ${shown} ditambah. Dia boleh guna bot sekarang.` : `${shown} memang sudah ahli.`;
+      const addedLid = lid ? await members.add(lid) : false;
+      if (lastDenied?.entry === entry || (lid && lastDenied?.entry === lid)) lastDenied = undefined;
+      if (!added && !addedLid) return `${shown} memang sudah ahli.`;
+      return lid ? `✅ ${shown} ditambah. Dia boleh guna bot sekarang.`
+        : `✅ ${shown} ditambah. Kalau dia masih tiada balasan, minta dia hantar ${p}menu dan taip ${p}allow last.`;
     }
     const removed = await members.remove(entry);
-    return removed ? `🗑️ ${shown} dibuang.` : `${shown} bukan ahli tambahan.`;
+    const removedLid = lid ? await members.remove(lid) : false;
+    return removed || removedLid ? `🗑️ ${shown} dibuang.` : `${shown} bukan ahli tambahan.`;
   }
 
   async function accountAddress(sock, key, jid) {
