@@ -39,6 +39,7 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
   let recoveryStartedAt = now();
   let confirmedTerminal = false;
   let closedTransport;
+  let idleSince;
   let status = { status: 'connecting' };
 
   function report(next, reason, statusCode) {
@@ -378,6 +379,28 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
       closedTransport = undefined;
       log.warn?.({ reason: 'closed_transport_without_event' }, 'Recovering WhatsApp transport');
       await session.close('closed_transport_without_event');
+    },
+    // Called periodically. When a linked bot has given up reconnecting (retry
+    // budget exhausted, auth lock held by an old instance during a deploy), start
+    // again after it has been idle for a while instead of waiting for a manual
+    // restart. Never while pairing is needed or after a terminal logout.
+    revive(idleMs = 120_000) {
+      const idle = !connected && !active && !starting && !retryTimer;
+      if (stopped || confirmedTerminal || !idle ||
+          ['pairing_required', 'pairing_not_configured'].includes(status.reason) ||
+          ['pairing_code_ready', 'waiting_for_whatsapp'].includes(status.status)) {
+        idleSince = undefined;
+        return false;
+      }
+      idleSince ??= now();
+      if (now() - idleSince < idleMs) return false;
+      idleSince = undefined;
+      socketRetries = 0;
+      storageRetries = 0;
+      recoveryStartedAt = now();
+      log.warn?.({ reason: 'idle_reconnect', lastReason: status.reason ?? null }, 'Restarting WhatsApp connection');
+      void start(false);
+      return true;
     },
     requestPairing(refresh = false) {
       if (status.status === 'pairing_code_ready' && now() >= Date.parse(status.expiresAt)) {

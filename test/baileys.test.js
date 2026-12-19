@@ -452,6 +452,35 @@ test('a WhatsApp event buffer that stays on after startup is flushed so commands
   await handler.stop();
 });
 
+test('a linked bot that gave up reconnecting starts again after two idle minutes, but never after logout', async () => {
+  const { manager, sockets, advance, timers, logs } = setup({ creds: { account: {} } });
+  await manager.start();
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 32000]) {
+    disconnect(sockets.at(-1), 428);
+    await flush();
+    await advance(delay);
+  }
+  disconnect(sockets.at(-1), 428);
+  await flush();
+  assert.equal(timers.size, 0, 'retry budget exhausted');
+  const before = sockets.length;
+  assert.equal(manager.revive(), false);
+  await advance(60_000);
+  assert.equal(manager.revive(), false, 'not idle long enough yet');
+  await advance(60_000);
+  assert.equal(manager.revive(), true);
+  await flush();
+  assert.equal(sockets.length, before + 1);
+  assert.ok(logs.some(line => line.includes('idle_reconnect')));
+  disconnect(sockets.at(-1), 401);
+  await flush();
+  manager.revive();
+  await advance(300_000);
+  assert.equal(manager.revive(), false, 'a logout waits for pairing');
+  assert.equal(sockets.length, before + 1);
+  await manager.stop();
+});
+
 test('linked network failures have one bounded retry at a time and a terminal logout stays terminal', async () => {
   const { manager, http, sockets, advance, timers } = setup({ creds: { account: {} } });
   await manager.start();
