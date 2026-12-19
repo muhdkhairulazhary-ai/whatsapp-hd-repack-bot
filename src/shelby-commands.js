@@ -45,7 +45,7 @@ export async function commandReply(text, jid, accounts, brand = branding) {
   if (action === 'ping') return '🏓 Pong!';
   if (action === 'menu') return [
     title('MAIN MENU'), tagline,
-    '🎬 *HD VIDEO*\nHantar video MP4 atau MOV untuk diproses dalam kualiti tinggi.',
+    '🎬 *HD VIDEO*\nHantar video MP4 atau MOV untuk diproses dalam kualiti tinggi.\nSokong sehingga 4K 120fps, maksimum 150MB.',
     '🖼️ *HD IMAGE*\nHantar gambar JPEG, PNG atau HEIC untuk diproses tanpa mengecilkan resolusi secara tidak perlu.',
     `👤 *ACCOUNT*\n${commands}`,
     '💎 Pelan: Unlimited Free\n⚡ Tiada kredit diperlukan.',
