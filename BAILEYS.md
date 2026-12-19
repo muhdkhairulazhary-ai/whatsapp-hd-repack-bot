@@ -101,7 +101,7 @@ HEVC sources are re-encoded with a fast x264 preset to fit the free-tier CPU and
 
 ## Faster SDR videos (optional)
 
-iPhone videos are HEVC. HDR ones can already be copied without re-encoding (HDR Preserve), but SDR HEVC is re-encoded to H.264, which takes minutes on a free Render instance. Set `BOT_COPY_HEVC_SDR=1` to copy an 8-bit SDR HEVC video as it is (tagged `hvc1`), which takes seconds and keeps the original quality. A source that is not plain SDR HEVC Main (HDR, 10-bit, Dolby Vision, odd size, unusual rotation) is still re-encoded. Test it with your own Status: whether WhatsApp keeps an SDR HEVC Status in HD, and whether older Android phones play it smoothly, has not been confirmed. Remove the variable to go back to re-encoding.
+iPhone videos are HEVC. HDR ones can already be copied without re-encoding (HDR Preserve), but SDR HEVC is re-encoded to H.264, which takes minutes on a free Render instance. Set `BOT_COPY_HEVC_SDR=1` to copy an 8-bit SDR HEVC video as it is (tagged `hvc1`), which takes seconds and keeps the original quality. The same option also copies H.264 in full colour range (`yuvj420p`), which iPhone exports and some apps produce, instead of re-encoding it only because of its range flag. A source that is not plain SDR HEVC Main (HDR, 10-bit, Dolby Vision, odd size, unusual rotation) is still re-encoded. Test it with your own Status: whether WhatsApp keeps an SDR HEVC Status in HD, and whether older Android phones play it smoothly, has not been confirmed. Remove the variable to go back to re-encoding.
 
 ## Video limits and troubleshooting
 

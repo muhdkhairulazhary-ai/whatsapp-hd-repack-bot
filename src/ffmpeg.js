@@ -65,7 +65,14 @@ export function compatibleHevcSdr(video) {
     video.width % 2 === 0 && video.height % 2 === 0 && standardRotation(video) &&
     (!video.field_order || ['progressive', 'unknown'].includes(video.field_order));
 }
-const copyableVideo = video => compatibleVideo(video) || (hevcSdrCopyEnabled() && compatibleHevcSdr(video));
+// Same option: H.264 in full range (yuvj420p, colour range "pc"), which iPhone exports
+// and some apps produce, is copied too instead of re-encoded only for its range flag.
+export function compatibleFullRangeH264(video) {
+  return compatibleVideo({ ...video, pix_fmt: video?.pix_fmt === 'yuvj420p' ? 'yuv420p' : video?.pix_fmt }) &&
+    video.pix_fmt === 'yuvj420p';
+}
+const copyableVideo = video => compatibleVideo(video) ||
+  (hevcSdrCopyEnabled() && (compatibleHevcSdr(video) || compatibleFullRangeH264(video)));
 
 function compatibleAudio(audio) {
   return audio?.codec_name === 'aac' && audio.profile === 'LC' && [1, 2].includes(audio.channels);
