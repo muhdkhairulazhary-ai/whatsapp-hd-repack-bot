@@ -49,6 +49,7 @@ export function startRuntimeMonitor({ log, connection, intervalMs = 30_000 }) {
     histogram.reset();
     if (p99Ms >= 250 || maxMs >= 1000) log.warn?.({ p99Ms, maxMs }, 'Node.js event-loop delay');
     void connection.recoverClosedTransport().catch(() => log.warn?.({}, 'WhatsApp transport recovery was interrupted'));
+    try { connection.revive?.(); } catch { log.warn?.({}, 'WhatsApp idle reconnect failed'); }
   }, intervalMs);
   timer.unref();
   return () => { clearInterval(timer); histogram.disable(); };

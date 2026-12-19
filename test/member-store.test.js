@@ -87,3 +87,29 @@ test('owner adds a member with .allow, .allow last and removes with .remove', as
   await say(friend, '.menu');
   assert.equal(sent.length, before);
 });
+
+test('.allow with a phone number also stores the LID WhatsApp reports for it', async t => {
+  const { command } = fakeRedis();
+  const members = createMemberStore(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = {
+    sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; },
+    onWhatsApp: async jid => [{ jid, exists: true, lid: '95722607251683@lid' }]
+  };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'l' + (++n) }, message: { conversation: text } }] });
+    await flush(); await flush();
+  };
+  await say('60123456789@s.whatsapp.net', '.allow 01160655206');
+  assert.match(sent.at(-1).text, /ditambah\. Dia boleh guna bot sekarang/);
+  await say('95722607251683@lid', '.menu');
+  assert.equal(sent.at(-1).jid, '95722607251683@lid');
+  assert.match(sent.at(-1).text, /MAIN MENU/);
+  await say('60123456789@s.whatsapp.net', '.remove 01160655206');
+  const before = sent.length;
+  await say('95722607251683@lid', '.menu');
+  assert.equal(sent.length, before, 'removing the number removes its LID too');
+});
