@@ -25,8 +25,9 @@ function phoneDigits(jid) {
 
 // Resolves the sender's phone number from a phone JID or a LID (via the
 // authenticated alternate address or Baileys' LID mapping) and checks the list.
-// A LID can also be listed directly as "lid:<digits>".
-export function createSenderFilter(allowed) {
+// A LID can also be listed directly as "lid:<digits>". Numbers in the env list
+// are owners; members added from WhatsApp (members.has) are allowed too.
+export function createSenderFilter(allowed, members) {
   if (!allowed) return null;
   async function resolve(sock, key, jid) {
     const direct = phoneDigits(jid);
@@ -39,10 +40,14 @@ export function createSenderFilter(allowed) {
     }
     return { phone, lid };
   }
+  const owner = ({ phone, lid }) => Boolean((phone && allowed.has(phone)) || (lid && allowed.has(`lid:${lid}`)));
   async function isAllowedSender(sock, key, jid) {
-    const { phone, lid } = await resolve(sock, key, jid);
-    return Boolean((phone && allowed.has(phone)) || (lid && allowed.has(`lid:${lid}`)));
+    const who = await resolve(sock, key, jid);
+    if (owner(who)) return true;
+    if (!members) return false;
+    return Boolean((who.phone && await members.has(who.phone)) || (who.lid && await members.has(`lid:${who.lid}`)));
   }
   isAllowedSender.resolve = resolve;
+  isAllowedSender.isOwner = async (sock, key, jid) => owner(await resolve(sock, key, jid));
   return isAllowedSender;
 }

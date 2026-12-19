@@ -103,6 +103,16 @@ HEVC sources are re-encoded with a fast x264 preset to fit the free-tier CPU and
 
 iPhone videos are HEVC. HDR ones can already be copied without re-encoding (HDR Preserve), but SDR HEVC is re-encoded to H.264, which takes minutes on a free Render instance. Set `BOT_COPY_HEVC_SDR=1` (`true`, `yes` and `on` also work) to copy an 8-bit SDR HEVC video as it is (tagged `hvc1`), which takes seconds and keeps the original quality. The same option also copies H.264 in full colour range (`yuvj420p`), which iPhone exports and some apps produce, instead of re-encoding it only because of its range flag. A source that is not plain SDR HEVC Main (HDR, 10-bit, Dolby Vision, odd size, unusual rotation) is still re-encoded. Test it with your own Status: whether WhatsApp keeps an SDR HEVC Status in HD, and whether older Android phones play it smoothly, has not been confirmed. Remove the variable to go back to re-encoding.
 
+## Add members from WhatsApp
+
+Numbers in `BOT_ALLOWED_NUMBERS` are admins. An admin can let other people use the bot without editing Render:
+
+- `.allow 60123456789` (or `.allow 0123456789`, using `BOT_DEFAULT_COUNTRY_CODE`, default `60`) adds a number. `.allow lid:123456789012345` adds a LID.
+- `.allow last` adds the most recent sender the bot ignored in the last 15 minutes. Ask the person to send `.menu` first (they get no reply), then type `.allow last`. This works even when their number cannot be resolved from their LID.
+- `.remove 60123456789` removes a member, and `.members` lists them by their last 4 digits.
+
+Members are stored in the same Redis as the WhatsApp session (needs `BAILEYS_AUTH_REDIS_URL`, `BAILEYS_AUTH_REDIS_TOKEN` and `BAILEYS_AUTH_ENCRYPTION_KEY`). Redis keeps a keyed hash of each entry and its last 4 digits, not the full number. Members cannot use the admin commands. When `BOT_ALLOWED_NUMBERS` is unset, everyone can use the bot and these commands only say so.
+
 ## Video limits and troubleshooting
 
 The Baileys bot accepts MP4 and MOV files up to **150 MB (150,000,000 bytes)** and **60 seconds**, including iPhone HEVC. For large clips or to preserve the source, send the video as a **document** in WhatsApp. The bot streams downloads to temporary storage, processes one video at a time, and uploads the MP4 from disk. WhatsApp can apply its own transfer limits before the bot receives a file.

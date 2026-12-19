@@ -2,6 +2,7 @@ import { Agent as DownloadAgent } from 'undici';
 import { randomBytes } from 'node:crypto';
 import { sendProcessedMedia } from './baileys-send-media.js';
 import { createSenderFilter, parseAllowedNumbers } from './baileys-allowlist.js';
+import { createMemberStore, parseMemberEntry } from './member-store.js';
 import { createCommandReceipts } from './baileys-command-receipts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -81,9 +82,12 @@ export function createMessageHandler({
   downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
   readMemory = memorySnapshot, progressOptions, telemetry,
   allowedNumbers = process.env.BOT_ALLOWED_NUMBERS,
-  splitSeconds = process.env.BOT_SPLIT_SECONDS
+  splitSeconds = process.env.BOT_SPLIT_SECONDS,
+  members = createMemberStore()
 }) {
-  const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers));
+  const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers), members);
+  // The last sender the allow-list turned away, so an owner can admit them with ".allow last".
+  let lastDenied;
   const splitSegmentSeconds = parseSplitSeconds(splitSeconds);
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > MAX_STATUS_INPUT_BYTES) {
     throw new Error('BAILEYS_MAX_INPUT_BYTES must be an integer between 1 and 150000000.');
@@ -117,6 +121,37 @@ export function createMessageHandler({
 
   const sendText = (sock, jid, text) => Promise.resolve().then(() =>
     sock.sendMessage(jid, { text })).catch(() => {});
+
+  async function memberReply(sock, key, jid, action, argument) {
+    const p = branding.prefix;
+    if (!isAllowedSender) return 'Senarai nombor tidak aktif, jadi semua orang boleh guna bot. Set BOT_ALLOWED_NUMBERS dahulu.';
+    if (!(await isAllowedSender.isOwner(sock, key, jid))) return 'Arahan ini untuk admin sahaja.';
+    if (!members) return 'Tambah ahli dari WhatsApp perlukan Redis (BAILEYS_AUTH_REDIS_URL, BAILEYS_AUTH_REDIS_TOKEN, BAILEYS_AUTH_ENCRYPTION_KEY).';
+    if (action === 'members') {
+      const list = await members.summary();
+      return list.length
+        ? `Ahli tambahan (${list.length}):\n${list.join('\n')}\n\nAdmin dalam BOT_ALLOWED_NUMBERS tidak disenaraikan.`
+        : `Tiada ahli tambahan. Guna ${p}allow 60123456789 untuk tambah.`;
+    }
+    let entry;
+    if (action === 'allow' && /^last$/i.test(argument)) {
+      if (!lastDenied?.entry || Date.now() - lastDenied.at > 15 * 60_000) {
+        return `Tiada mesej ditolak dalam 15 minit lepas. Minta dia hantar ${p}menu dulu, kemudian taip ${p}allow last.`;
+      }
+      entry = lastDenied.entry;
+    } else {
+      entry = parseMemberEntry(argument);
+    }
+    if (!entry) return `Gunakan ${p}${action} 60123456789, ${p}${action} lid:123456789012345` + (action === 'allow' ? ` atau ${p}allow last.` : '.');
+    const shown = entry.startsWith('lid:') ? `LID …${entry.slice(-4)}` : `…${entry.slice(-4)}`;
+    if (action === 'allow') {
+      const added = await members.add(entry);
+      if (lastDenied?.entry === entry) lastDenied = undefined;
+      return added ? `✅ ${shown} ditambah. Dia boleh guna bot sekarang.` : `${shown} memang sudah ahli.`;
+    }
+    const removed = await members.remove(entry);
+    return removed ? `🗑️ ${shown} dibuang.` : `${shown} bukan ahli tambahan.`;
+  }
 
   async function accountAddress(sock, key, jid) {
     if (!accounts?.get || !jid.endsWith('@lid')) return jid;
@@ -404,6 +439,7 @@ export function createMessageHandler({
         // Stay silent: replying to strangers is what gets accounts flagged.
         if (trace) {
           const who = await isAllowedSender.resolve(sock, messageKey, jid);
+          lastDenied = { entry: who.phone || (who.lid && `lid:${who.lid}`), at: Date.now() };
           // The LID is printed only on request, to copy into BOT_ALLOWED_NUMBERS as lid:<digits>.
           diagnostic('filtered', { reason: 'not_allowed', resolved: Boolean(who.phone),
             ...(process.env.BOT_ALLOWED_LOG_LID === '1' && who.lid && { lid: who.lid }) });
@@ -429,9 +465,14 @@ export function createMessageHandler({
               : 'Pautan WhatsApp ke Web Studio tidak tersedia buat masa ini. Anda masih boleh muat turun video di Web Studio.';
           } else {
             const [action] = text.trim().toLowerCase().split(/\s/, 1);
+            const memberCommand = [branding.prefix + 'allow', branding.prefix + 'remove', branding.prefix + 'members'].includes(action);
+            if (memberCommand) {
+              reply = await memberReply(sock, messageKey, jid, action.slice(branding.prefix.length), text.trim().split(/\s+/).slice(1).join(' '));
+            } else {
             const accountJid = [branding.prefix + 'status', branding.prefix + 'daftar', branding.prefix + 'hdr'].includes(action)
               ? await accountAddress(sock, messageKey, jid) : jid;
             reply = await commandReply(text, accountJid, accounts);
+            }
           }
         } catch {
           log.error({ stage: 'account', reason: 'account_command_failed' }, 'Account command failed');
