@@ -61,7 +61,7 @@ const SDR_TRANSFERS = new Set([undefined, '', 'unknown', 'bt709', 'bt470bg', 'sm
 export function flagEnabled(value) { return /^(1|true|yes|on)$/i.test(String(value ?? '').trim()); }
 function hevcSdrCopyEnabled() { return flagEnabled(process.env.BOT_COPY_HEVC_SDR); }
 export function compatibleHevcSdr(video) {
-  return video?.codec_name === 'hevc' && video.profile === 'Main' && video.pix_fmt === 'yuv420p' &&
+  return video?.codec_name === 'hevc' && video.profile === 'Main' && ['yuv420p', 'yuvj420p'].includes(video.pix_fmt) &&
     /^(hvc1|hev1)$/.test(video.codec_tag_string || '') && SDR_TRANSFERS.has(video.color_transfer) &&
     !(video.side_data_list ?? []).some(side => /dovi|dolby vision/i.test(side.side_data_type || '')) &&
     video.width % 2 === 0 && video.height % 2 === 0 && standardRotation(video) &&

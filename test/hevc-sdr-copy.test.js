@@ -100,3 +100,18 @@ test('copyDecision explains why a video is or is not copied', async t => {
   assert.equal(copyDecision({ ...fullRange, width: 1081 }).why, 'odd_size');
   assert.equal(copyDecision({ codec_name: 'vp9', width: 2, height: 2 }).why, 'codec');
 });
+
+test('full-range SDR HEVC (yuvj420p, as WhatsApp delivers iPhone documents) is copied when enabled', async t => {
+  withEnv(t, '1');
+  const base = { codec_name: 'hevc', profile: 'Main', pix_fmt: 'yuvj420p', codec_tag_string: 'hvc1', color_transfer: 'bt709',
+    color_range: 'pc', width: 1080, height: 1920 };
+  assert.equal(compatibleHevcSdr(base), true);
+  const dir = await mkdtemp(join(tmpdir(), 'shelby-hevc-fullrange-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, 'input.mov');
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=500',
+    '-t', '0.7', '-c:v', 'libx265', '-threads:v', '1', '-pix_fmt', 'yuvj420p', '-x265-params', 'pools=none:frame-threads=1:log-level=error',
+    '-color_range', 'pc', '-color_trc', 'bt709', '-tag:v', 'hvc1', '-c:a', 'aac', '-ac', '2', input]);
+  const result = await repackVideo(input, join(dir, 'output.mp4'), { statusVideo: true, maxOutputBytes: 150 * 1024 * 1024 });
+  assert.equal(result.videoMode, 'copy');
+});
