@@ -270,6 +270,7 @@ export function createMessageHandler({
           onSizePlan: fields => log.info?.(fields, 'HEVC output size budget'),
           onVideoStage: update => {
             if (update.stage === 'attempt') {
+              if (update.copyDecision) log.info?.({ videoMode: update.videoMode, attempt: update.attempt, ...update.copyDecision }, 'Video copy decision');
               if (update.hdrSource && !hdrAuto && !hdrNoticeSent) {
                 hdrNoticeSent = true;
                 void sendText(sock, jid, 'Mod HDR Preserve dimatikan. Mod HD biasa mungkin menukar HDR kepada SDR.');

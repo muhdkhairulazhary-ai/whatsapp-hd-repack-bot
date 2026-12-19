@@ -73,6 +73,23 @@ export function compatibleFullRangeH264(video) {
   return compatibleVideo({ ...video, pix_fmt: video?.pix_fmt === 'yuvj420p' ? 'yuv420p' : video?.pix_fmt }) &&
     video.pix_fmt === 'yuvj420p';
 }
+// Why a video is not copied, for logs only. Values are coarse labels, never paths or names.
+export function copyDecision(video) {
+  const flag = hevcSdrCopyEnabled();
+  if (compatibleVideo(video)) return { copy: true, why: 'h264_compatible', flag };
+  if (flag && compatibleHevcSdr(video)) return { copy: true, why: 'hevc_sdr', flag };
+  if (flag && compatibleFullRangeH264(video)) return { copy: true, why: 'h264_full_range', flag };
+  const v = video ?? {};
+  const why = !['h264', 'hevc'].includes(v.codec_name) ? 'codec' :
+    v.width % 2 || v.height % 2 ? 'odd_size' :
+    !standardRotation(v) ? 'rotation' :
+    v.field_order && !['progressive', 'unknown'].includes(v.field_order) ? 'interlaced' :
+    v.codec_name === 'hevc' && hdrTransfers.has(v.color_transfer) ? 'hdr_transfer' :
+    !flag ? 'copy_flag_off' :
+    v.codec_name === 'h264' ? 'h264_profile_or_pixel_format' : 'hevc_profile_pixel_format_or_tag';
+  return { copy: false, why, flag, codec: v.codec_name, profile: v.profile, pixelFormat: v.pix_fmt,
+    tag: v.codec_tag_string, transfer: v.color_transfer, range: v.color_range };
+}
 const copyableVideo = video => compatibleVideo(video) ||
   (hevcSdrCopyEnabled() && (compatibleHevcSdr(video) || compatibleFullRangeH264(video)));
 
@@ -461,7 +478,8 @@ export async function repackVideo(inputPath, outputPath, {
       }
       const args = sizePlan ? buildStatusArgs(inputPath, outputPath, input, fallback, sizePlan).args : initial.args;
       onVideoStage?.({ stage: 'attempt', videoMode, durationSeconds: input.duration, attempt: ++attempt,
-        ...mediaMetrics(input, inputBytes), hdrSource: isHdrCandidate(input.video) });
+        ...mediaMetrics(input, inputBytes), hdrSource: isHdrCandidate(input.video),
+        copyDecision: fallback ? { copy: false, why: 'retry_after_failed_copy' } : copyDecision(input.video) });
       try {
         await convert(args, videoMode === 'encode');
       } catch (error) {
