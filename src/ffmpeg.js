@@ -57,7 +57,9 @@ function compatibleVideo(video) {
 // Much faster on a small CPU and identical in quality. HDR and Dolby Vision
 // sources are excluded here; they keep their own paths.
 const SDR_TRANSFERS = new Set([undefined, '', 'unknown', 'bt709', 'bt470bg', 'smpte170m', 'iec61966-2-1']);
-function hevcSdrCopyEnabled() { return process.env.BOT_COPY_HEVC_SDR === '1'; }
+// Accepts 1, true, yes or on (any case, surrounding spaces ignored).
+export function flagEnabled(value) { return /^(1|true|yes|on)$/i.test(String(value ?? '').trim()); }
+function hevcSdrCopyEnabled() { return flagEnabled(process.env.BOT_COPY_HEVC_SDR); }
 export function compatibleHevcSdr(video) {
   return video?.codec_name === 'hevc' && video.profile === 'Main' && video.pix_fmt === 'yuv420p' &&
     /^(hvc1|hev1)$/.test(video.codec_tag_string || '') && SDR_TRANSFERS.has(video.color_transfer) &&

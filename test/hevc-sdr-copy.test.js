@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { compatibleFullRangeH264, compatibleHevcSdr, repackVideo } from '../src/ffmpeg.js';
+import { compatibleFullRangeH264, compatibleHevcSdr, flagEnabled, repackVideo } from '../src/ffmpeg.js';
 
 const exec = promisify(execFile);
 
@@ -83,4 +83,9 @@ test('full-range H.264 is still re-encoded by default', async t => {
     '-t', '0.7', '-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuvj420p', '-c:a', 'aac', '-ac', '2', input]);
   const result = await repackVideo(input, join(dir, 'output.mp4'), { statusVideo: true });
   assert.equal(result.videoMode, 'encode');
+});
+
+test('the copy flag accepts common spellings of on and nothing else', () => {
+  for (const on of ['1', ' 1 ', 'true', 'TRUE', 'yes', 'On', '1\n']) assert.equal(flagEnabled(on), true, JSON.stringify(on));
+  for (const off of [undefined, '', '0', 'false', 'no', 'off', '2', 'enable']) assert.equal(flagEnabled(off), false, JSON.stringify(off));
 });
