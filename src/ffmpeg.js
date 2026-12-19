@@ -52,6 +52,21 @@ function compatibleVideo(video) {
     (!video.field_order || ['progressive', 'unknown'].includes(video.field_order));
 }
 
+// Opt-in (BOT_COPY_HEVC_SDR=1): an 8-bit SDR HEVC video (the iPhone default) is
+// copied as it is instead of re-encoded to H.264, like HDR Preserve does for HDR.
+// Much faster on a small CPU and identical in quality. HDR and Dolby Vision
+// sources are excluded here; they keep their own paths.
+const SDR_TRANSFERS = new Set([undefined, '', 'unknown', 'bt709', 'bt470bg', 'smpte170m', 'iec61966-2-1']);
+function hevcSdrCopyEnabled() { return process.env.BOT_COPY_HEVC_SDR === '1'; }
+export function compatibleHevcSdr(video) {
+  return video?.codec_name === 'hevc' && video.profile === 'Main' && video.pix_fmt === 'yuv420p' &&
+    /^(hvc1|hev1)$/.test(video.codec_tag_string || '') && SDR_TRANSFERS.has(video.color_transfer) &&
+    !(video.side_data_list ?? []).some(side => /dovi|dolby vision/i.test(side.side_data_type || '')) &&
+    video.width % 2 === 0 && video.height % 2 === 0 && standardRotation(video) &&
+    (!video.field_order || ['progressive', 'unknown'].includes(video.field_order));
+}
+const copyableVideo = video => compatibleVideo(video) || (hevcSdrCopyEnabled() && compatibleHevcSdr(video));
+
 function compatibleAudio(audio) {
   return audio?.codec_name === 'aac' && audio.profile === 'LC' && [1, 2].includes(audio.channels);
 }
@@ -65,7 +80,7 @@ export function hevcPreset(value = process.env.BOT_X264_PRESET) {
 }
 
 function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan) {
-  const copyVideo = !fallback && compatibleVideo(video);
+  const copyVideo = !fallback && copyableVideo(video);
   const copyAudio = !fallback && compatibleAudio(audio);
   const hevc = video.codec_name === 'hevc';
   const keepMatrix = !fallback && standardRotation(video);
@@ -79,7 +94,7 @@ function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fall
       ...(keepMatrix ? ['-noautorotate'] : []), '-i', inputPath,
       ...(!audio ? ['-f', 'lavfi', '-t', String(duration), '-i', 'anullsrc=r=44100:cl=stereo'] : []),
       '-map', `0:${video.index}`, '-map', audio ? `0:${audio.index}` : '1:a:0',
-      ...(copyVideo ? ['-c:v', 'copy'] : [
+      ...(copyVideo ? ['-c:v', 'copy', ...(hevc ? ['-tag:v', 'hvc1'] : [])] : [
         '-c:v', 'libx264', '-preset', hevc ? hevcPreset() : 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
         ...(sizePlan ? ['-maxrate:v', `${sizePlan.videoKbps}k`, '-bufsize:v', `${sizePlan.bufferKbits}k`] : []),
         ...(oddSize ? ['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] : []),
@@ -251,7 +266,7 @@ function verifyStatusVideo(input, output, preserveMatrix) {
   const expectedSar = sideways ? aspect(input).split(':').reverse().join(':') : aspect(input);
   const normalizeRotation = angle => (angle % 360 + 360) % 360;
   const outputRotation = normalizeRotation(rotation(output.video));
-  if (!/^(isom|mp4)/.test(output.brand) || !compatibleVideo(output.video) || !compatibleAudio(output.audio) ||
+  if (!/^(isom|mp4)/.test(output.brand) || !copyableVideo(output.video) || !compatibleAudio(output.audio) ||
       actual.width !== expected.width + expected.width % 2 || actual.height !== expected.height + expected.height % 2 ||
       outputRotation !== (preserveMatrix ? normalizeRotation(rotation(input.video)) : 0) ||
       aspect(output) !== expectedSar ||
@@ -477,7 +492,7 @@ export async function repackVideo(inputPath, outputPath, {
         return produce(false, lowerKbps);
       }
       // Retry only when a copied track or preserved rotation could be at fault.
-      const videoCopy = compatibleVideo(input.video);
+      const videoCopy = copyableVideo(input.video);
       const canRepair = error.reason === 'encode_failed' ? videoCopy :
         error.reason === 'output_invalid' && (videoCopy || compatibleAudio(input.audio) || rotation(input.video));
       if (!canRepair) throw error;
