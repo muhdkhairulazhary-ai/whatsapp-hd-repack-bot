@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { compatibleHevcSdr, repackVideo } from '../src/ffmpeg.js';
+import { compatibleFullRangeH264, compatibleHevcSdr, repackVideo } from '../src/ffmpeg.js';
 
 const exec = promisify(execFile);
 
@@ -56,5 +56,31 @@ test('HDR and 10-bit sources are never treated as SDR HEVC', async t => {
   assert.equal(compatibleHevcSdr({ ...base, width: 1081 }), false);
   const { input, output } = await clip(t, { hdr: true });
   const result = await repackVideo(input, output, { statusVideo: true });
+  assert.equal(result.videoMode, 'encode');
+});
+
+test('with BOT_COPY_HEVC_SDR=1 full-range H.264 (yuvj420p) is copied instead of re-encoded', async t => {
+  withEnv(t, '1');
+  const base = { codec_name: 'h264', profile: 'High', pix_fmt: 'yuvj420p', width: 1080, height: 1920, field_order: 'progressive' };
+  assert.equal(compatibleFullRangeH264(base), true);
+  assert.equal(compatibleFullRangeH264({ ...base, pix_fmt: 'yuv420p' }), false, 'limited range is already copied by default');
+  assert.equal(compatibleFullRangeH264({ ...base, profile: 'High 10' }), false);
+  const dir = await mkdtemp(join(tmpdir(), 'shelby-fullrange-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, 'input.mov');
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=500',
+    '-t', '0.7', '-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuvj420p', '-c:a', 'aac', '-ac', '2', input]);
+  const result = await repackVideo(input, join(dir, 'output.mp4'), { statusVideo: true });
+  assert.equal(result.videoMode, 'copy');
+});
+
+test('full-range H.264 is still re-encoded by default', async t => {
+  withEnv(t, undefined);
+  const dir = await mkdtemp(join(tmpdir(), 'shelby-fullrange-off-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, 'input.mov');
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=500',
+    '-t', '0.7', '-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuvj420p', '-c:a', 'aac', '-ac', '2', input]);
+  const result = await repackVideo(input, join(dir, 'output.mp4'), { statusVideo: true });
   assert.equal(result.videoMode, 'encode');
 });
