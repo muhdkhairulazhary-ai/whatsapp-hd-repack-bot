@@ -89,3 +89,14 @@ test('the copy flag accepts common spellings of on and nothing else', () => {
   for (const on of ['1', ' 1 ', 'true', 'TRUE', 'yes', 'On', '1\n']) assert.equal(flagEnabled(on), true, JSON.stringify(on));
   for (const off of [undefined, '', '0', 'false', 'no', 'off', '2', 'enable']) assert.equal(flagEnabled(off), false, JSON.stringify(off));
 });
+
+test('copyDecision explains why a video is or is not copied', async t => {
+  const { copyDecision } = await import('../src/ffmpeg.js');
+  withEnv(t, undefined);
+  const fullRange = { codec_name: 'h264', profile: 'High', pix_fmt: 'yuvj420p', width: 1080, height: 1920 };
+  assert.equal(copyDecision(fullRange).why, 'copy_flag_off');
+  withEnv(t, 'on');
+  assert.deepEqual(copyDecision(fullRange), { copy: true, why: 'h264_full_range', flag: true });
+  assert.equal(copyDecision({ ...fullRange, width: 1081 }).why, 'odd_size');
+  assert.equal(copyDecision({ codec_name: 'vp9', width: 2, height: 2 }).why, 'codec');
+});
