@@ -99,6 +99,10 @@ HEVC sources are re-encoded with a fast x264 preset to fit the free-tier CPU and
 
 `/health` only shows that the web process is alive, so it stays `ok` even after WhatsApp logs the bot out. `/ready` returns `200` when the bot is connected to WhatsApp and `503` when it is not (not linked, logged out, or reconnecting). It exposes no other details. Add a second HTTP(s) monitor in UptimeRobot for `https://<your-service>.onrender.com/ready` to get an email when the bot needs pairing again. A short alert during a deploy or a normal reconnect is expected.
 
+## Faster SDR videos (optional)
+
+iPhone videos are HEVC. HDR ones can already be copied without re-encoding (HDR Preserve), but SDR HEVC is re-encoded to H.264, which takes minutes on a free Render instance. Set `BOT_COPY_HEVC_SDR=1` to copy an 8-bit SDR HEVC video as it is (tagged `hvc1`), which takes seconds and keeps the original quality. A source that is not plain SDR HEVC Main (HDR, 10-bit, Dolby Vision, odd size, unusual rotation) is still re-encoded. Test it with your own Status: whether WhatsApp keeps an SDR HEVC Status in HD, and whether older Android phones play it smoothly, has not been confirmed. Remove the variable to go back to re-encoding.
+
 ## Video limits and troubleshooting
 
 The Baileys bot accepts MP4 and MOV files up to **150 MB (150,000,000 bytes)** and **60 seconds**, including iPhone HEVC. For large clips or to preserve the source, send the video as a **document** in WhatsApp. The bot streams downloads to temporary storage, processes one video at a time, and uploads the MP4 from disk. WhatsApp can apply its own transfer limits before the bot receives a file.

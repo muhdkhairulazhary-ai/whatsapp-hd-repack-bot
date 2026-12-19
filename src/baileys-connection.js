@@ -16,6 +16,7 @@ const MAX_LINKED_NETWORK_RETRIES = 6;
 const MAX_STORAGE_RETRIES = 6;
 const STARTUP_BUFFER_MS = 30_000;
 const MAX_STARTUP_MESSAGES = 32;
+const BUFFER_WATCH_MS = 15_000;
 const STORAGE_RETRY_REASONS = new Set(['auth_storage_busy', 'auth_storage_unavailable', 'auth_lease_lost',
   'credential_storage_failed']);
 const AUTH_FAILURE_REASONS = new Set([...STORAGE_RETRY_REASONS, 'auth_data_invalid', 'auth_migration_failed',
@@ -169,14 +170,35 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
         }
       }
 
+      let bufferSeenAt;
+      let startupChecked = false;
       function checkStartupBuffer() {
-        if (!isCurrent() || !connected || !sock.ev.isBuffering?.()) return;
-        // Baileys starts buffering restored sessions before WA sends the offline
-        // marker. It also normally allows 20 seconds for initial history sync.
-        // Without the marker or successful history completion, notify batches
-        // can stay buffered even though the authenticated socket is open.
+        if (!isCurrent() || !connected) return;
+        startupTimer = schedule(checkStartupBuffer, BUFFER_WATCH_MS);
+        if (!sock.ev.isBuffering?.()) {
+          bufferSeenAt = undefined;
+          startupChecked = true;
+          return;
+        }
+        if (!startupChecked) {
+          // Baileys starts buffering restored sessions before WA sends the offline
+          // marker. It also normally allows 20 seconds for initial history sync.
+          // Without the marker or successful history completion, notify batches
+          // can stay buffered even though the authenticated socket is open.
+          startupChecked = true;
+          sock.ev.flush();
+          log.info({ reason: 'startup_event_buffer_flushed' }, 'Flushed pending WhatsApp startup events');
+          return;
+        }
+        // Later buffering is normally brief. If it is still on at the next check,
+        // incoming messages are stuck and the bot looks connected but silent.
+        if (bufferSeenAt === undefined) {
+          bufferSeenAt = now();
+          return;
+        }
+        bufferSeenAt = undefined;
         sock.ev.flush();
-        log.info({ reason: 'startup_event_buffer_flushed' }, 'Flushed pending WhatsApp startup events');
+        log.warn?.({ reason: 'event_buffer_stuck_flushed' }, 'Flushed stuck WhatsApp events');
       }
 
       function onTransportOpen() {

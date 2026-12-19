@@ -418,6 +418,40 @@ test('live socket policy enables server props, skips history import and delivers
   await handler.stop();
 });
 
+test('a WhatsApp event buffer that stays on after startup is flushed so commands are not lost', async () => {
+  const output = [];
+  const handler = createMessageHandler({ log: { error() {} } });
+  const { manager, sockets, http, advance, logs } = setup({
+    eventEmitter: () => makeEventBuffer(pino({ level: 'silent' })),
+    onMessage: handler
+  });
+  await manager.start();
+  http();
+  await flush();
+  const sock = sockets[0];
+  sock.sendMessage = async (jid, message) => output.push(message.text);
+  sock.ws.isOpen = true;
+  sock.ws.emit('open');
+  sock.state.creds.account = {};
+  sock.ev.emit('connection.update', { connection: 'open' });
+  await advance(30_000);
+  assert.equal(sock.ev.isBuffering(), false);
+  // Much later Baileys enters buffering again and never flushes.
+  sock.ev.buffer();
+  sock.ev.emit('messages.upsert', { type: 'notify', messages: [
+    { key: { remoteJid: 'fixture@s.whatsapp.net', id: 'stuck' }, message: { conversation: '.ping' } }
+  ] });
+  await flush();
+  assert.deepEqual(output, []);
+  await advance(15_000);
+  assert.deepEqual(output, [], 'a short buffer is left alone on the first check');
+  await advance(15_000);
+  assert.deepEqual(output, ['🏓 Pong!']);
+  assert.ok(logs.some(line => line.includes('event_buffer_stuck_flushed')));
+  await manager.stop();
+  await handler.stop();
+});
+
 test('linked network failures have one bounded retry at a time and a terminal logout stays terminal', async () => {
   const { manager, http, sockets, advance, timers } = setup({ creds: { account: {} } });
   await manager.start();
