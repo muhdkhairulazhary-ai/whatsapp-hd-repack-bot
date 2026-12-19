@@ -501,3 +501,31 @@ test('linked network failures have one bounded retry at a time and a terminal lo
   assert.equal(timers.size, 0);
   await manager.stop();
 });
+
+test('a 500 stream error on a linked bot is retried, and only repeated 500s without reconnecting stop it', async () => {
+  const { manager, sockets, advance, timers, logs } = setup({ creds: { account: {} } });
+  await manager.start();
+  disconnect(sockets.at(-1), 500);
+  await flush();
+  assert.equal(timers.size, 1, 'a single 500 schedules a retry');
+  await advance(64_000);
+  assert.equal(sockets.length, 2);
+  sockets.at(-1).ev.emit('connection.update', { connection: 'open' });
+  await flush();
+  assert.equal(manager.connected, true);
+  for (let i = 0; i < 2; i++) {
+    disconnect(sockets.at(-1), 500);
+    await flush();
+    assert.equal(timers.size, 1, 'still retrying');
+    await advance(64_000);
+  }
+  const before = sockets.length;
+  disconnect(sockets.at(-1), 500);
+  await flush();
+  assert.equal(timers.size, 0, 'three 500s in a row without opening stop retrying');
+  assert.ok(logs.some(line => line.includes('bad_session_repeated')));
+  await advance(300_000);
+  assert.equal(manager.revive(), false);
+  assert.equal(sockets.length, before);
+  await manager.stop();
+});

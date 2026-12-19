@@ -26,8 +26,13 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
   now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
   const terminal = new Set([
     reasons.loggedOut, reasons.forbidden, reasons.connectionReplaced,
-    reasons.badSession, reasons.multideviceMismatch
+    reasons.multideviceMismatch
   ].filter(Number.isInteger));
+  // WhatsApp also closes with 500 (badSession) for transient stream errors while
+  // the stored session is still valid. Retry it; only give up when it repeats
+  // without the connection ever opening in between.
+  const MAX_BAD_SESSION_STRIKES = 3;
+  let badSessionStrikes = 0;
   let active;
   let retryTimer;
   let starting;
@@ -247,6 +252,11 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
         if (openedAt !== undefined) recoveryStartedAt = now();
         const hadCode = status.status === 'pairing_code_ready';
         if (terminal.has(statusCode)) confirmedTerminal = true;
+        if (Number.isInteger(reasons.badSession) && statusCode === reasons.badSession &&
+            ++badSessionStrikes >= MAX_BAD_SESSION_STRIKES) {
+          confirmedTerminal = true;
+          log.warn?.({ reason: 'bad_session_repeated', attempts: badSessionStrikes }, 'WhatsApp session rejected repeatedly');
+        }
         const expired = !confirmedTerminal &&
           (reason === 'pairing_phone_notification_missing' || (hadCode && alreadyClosed));
         const waitForManualRetry = expired || reason === 'pairing_hello_rejected' ||
@@ -307,6 +317,7 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
           cancel(deadline);
           openedAt = now();
           connected = true;
+          badSessionStrikes = 0;
           lastConnectedAt = Date.now();
           report('already_linked', 'whatsapp_open');
           if (beforeOpen.length) dispatchMessages({ type: 'notify', messages: beforeOpen.splice(0) });
