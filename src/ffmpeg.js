@@ -7,7 +7,7 @@ import { createFfmpegProgressReader } from './ffmpeg-progress.js';
 import { createStderrDiagnostics, describeFfmpegInput } from './ffmpeg-diagnostics.js';
 import { planHevcSize } from './video-size.js';
 import { config } from './config.js';
-import { DOWNSCALED_TRANSCODE_HEADROOM, HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, memorySnapshot, timeStage } from './runtime-diagnostics.js';
+import { DOWNSCALED_TRANSCODE_HEADROOM, HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, unreclaimableMemory, memorySnapshot, timeStage } from './runtime-diagnostics.js';
 
 export class VideoError extends Error {
   constructor(stage, reason, message, details = {}) {
@@ -476,7 +476,7 @@ export async function repackVideo(inputPath, outputPath, {
       if (videoMode === 'encode' && !scaleTo && input.video.width * input.video.height > 1920 * 1080) {
         const memory = readMemory();
         const limit = mediaMemoryLimit(memory);
-        const used = Math.max(memory.cgroupBytes ?? 0, memory.rssBytes ?? 0);
+        const used = unreclaimableMemory(memory);
         const available = Math.max(0, limit - used);
         if (available < HIGH_RES_TRANSCODE_HEADROOM) {
           const target = downscaleTarget(input.video);
