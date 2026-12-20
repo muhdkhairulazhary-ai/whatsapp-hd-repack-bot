@@ -36,12 +36,14 @@ function rotation(video) {
   return video.side_data_list?.find(data => Number.isFinite(data.rotation))?.rotation ?? 0;
 }
 
-function standardRotation(video) {
+export function standardRotation(video) {
   const matrix = video.side_data_list?.find(data => data.displaymatrix)?.displaymatrix;
   if (!matrix) return rotation(video) === 0;
   const values = matrix.trim().split('\n').flatMap(line => line.split(':')[1]?.trim().split(/\s+/).map(Number) ?? []);
   const [a, b, x, c, d, y, u, v, w] = values;
-  return values.length === 9 && x === 0 && y === 0 && u === 0 && v === 0 && w === 1073741824 &&
+  // u and v are the translation that moves a rotated frame back into view. iPhone portrait
+  // video stores it (e.g. 2160 << 16 for -90 degrees); it does not change the picture.
+  return values.length === 9 && x === 0 && y === 0 && Number.isFinite(u) && Number.isFinite(v) && w === 1073741824 &&
     ((b === 0 && c === 0 && a === d && Math.abs(a) === 65536) ||
      (a === 0 && d === 0 && b === -c && Math.abs(b) === 65536));
 }
