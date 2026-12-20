@@ -72,6 +72,25 @@ function commandText(message) {
   return typeof text === 'string' ? text : '';
 }
 
+// The admin replies ".retry" from the bot's own phone to a member's failed video.
+// Returns the quoted message rebuilt as the member's original, so it can be
+// downloaded again (Baileys re-requests expired media using its key).
+function retryRequest(msg, text, prefix) {
+  if (!msg.key?.fromMe || text.trim().toLowerCase() !== `${prefix}retry`) return undefined;
+  let message = msg.message;
+  for (let i = 0; i < 5 && message?.ephemeralMessage; i++) message = message.ephemeralMessage.message;
+  const context = message?.extendedTextMessage?.contextInfo;
+  if (!context?.stanzaId) return { invalid: true };
+  const quoted = context.quotedMessage;
+  const payload = quoted?.documentWithCaptionMessage?.message || quoted;
+  if (!(payload?.videoMessage || payload?.documentMessage || payload?.imageMessage)) return { invalid: true };
+  return {
+    key: { remoteJid: msg.key.remoteJid, ...(msg.key.remoteJidAlt && { remoteJidAlt: msg.key.remoteJidAlt }),
+      id: context.stanzaId, fromMe: false, ...(context.participant && { participant: context.participant }) },
+    message: quoted
+  };
+}
+
 export function createMessageHandler({
   downloadMediaMessage, log, privateLogger, accounts, deliveryGuard, tokenDiagnostics, studioLink, tempRoot = os.tmpdir(),
   concurrency = Number(process.env.BOT_MEDIA_CONCURRENCY ?? 1),
@@ -445,7 +464,7 @@ export function createMessageHandler({
   async function handleMessages(sock, { messages, type }) {
     if (stopping || deliveryGuard?.blocked || type !== 'notify' || !Array.isArray(messages)) return;
     const jobs = [];
-    for (const msg of messages) {
+    for (let msg of messages) {
       if (stopping || deliveryGuard?.blocked) break;
       if (!msg) continue;
       const messageKey = msg.key ?? {};
@@ -459,14 +478,28 @@ export function createMessageHandler({
       if (trace) diagnostic('received');
       const alias = jidNormalizedUser(messageKey.remoteJidAlt || '');
       const dedupJid = address === 'pn' && /^\d+@lid$/.test(alias) ? alias : jid;
-      const key = messageKey.id && `${dedupJid}:${messageKey.id}`;
-      const skipped = messageKey.fromMe ? 'own_message' : address === 'other' ? 'unsupported_chat' :
+      const retry = address === 'other' ? undefined : retryRequest(msg, text, branding.prefix);
+      if (retry) {
+        // Hide the admin's ".retry" from the member; it was sent from the bot's own account.
+        void Promise.resolve().then(() => sock.sendMessage(jid, { delete: messageKey })).catch(() => {});
+        if (retry.invalid) {
+          log.warn?.({ stage: 'retry', reason: 'no_quoted_media' }, 'Admin retry ignored');
+          const self = sock.user?.id && jidNormalizedUser(sock.user.id);
+          if (self) await sendText(sock, self, `↩️ ${branding.prefix}retry perlu dibuat sebagai Reply pada video atau gambar yang dihantar oleh pengguna.`);
+          continue;
+        }
+        log.info?.({ stage: 'retry', address }, 'Admin retry accepted');
+        msg = retry;
+      }
+      // A retry is keyed by the admin's own ".retry" message, so the same video can be retried again.
+      const key = messageKey.id && `${dedupJid}:${retry ? 'retry:' : ''}${messageKey.id}`;
+      const skipped = messageKey.fromMe && !retry ? 'own_message' : address === 'other' ? 'unsupported_chat' :
         !msg.message ? 'missing_body' : key && (seen.has(key) || accepted.has(key)) ? 'duplicate' : null;
       if (skipped) {
         if (trace) diagnostic('filtered', { reason: skipped });
         continue;
       }
-      if (isAllowedSender && !(await isAllowedSender(sock, messageKey, jid))) {
+      if (!retry && isAllowedSender && !(await isAllowedSender(sock, messageKey, jid))) {
         // Stay silent: replying to strangers is what gets accounts flagged.
         if (trace) {
           const who = await isAllowedSender.resolve(sock, messageKey, jid);
