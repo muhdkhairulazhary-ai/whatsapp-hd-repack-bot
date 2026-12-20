@@ -112,3 +112,13 @@ test('downscaleTarget fits UHD inside 1080p in the coded orientation and leaves 
   assert.equal(downscaleTarget({ width: 1920, height: 1080 }), null);
   assert.equal(downscaleTarget({ width: 3840, height: 2160, sample_aspect_ratio: '4:3' }), null);
 });
+
+test('standardRotation accepts the translation iPhone stores with a portrait rotation', async () => {
+  const { standardRotation } = await import('../src/ffmpeg.js');
+  const matrix = rows => ({ side_data_list: [{ side_data_type: 'Display Matrix', rotation: -90,
+    displaymatrix: '\n' + rows.map((row, i) => `0000000${i}: ${row.join(' ')}`).join('\n') + '\n' }] });
+  assert.equal(standardRotation(matrix([[0, 65536, 0], [-65536, 0, 0], [141557760, 0, 1073741824]])), true);
+  assert.equal(standardRotation(matrix([[0, 65536, 0], [-65536, 0, 0], [0, 0, 1073741824]])), true);
+  assert.equal(standardRotation(matrix([[0, 65536, 5], [-65536, 0, 0], [0, 0, 1073741824]])), false);
+  assert.equal(standardRotation(matrix([[32768, 0, 0], [0, 65536, 0], [0, 0, 1073741824]])), false);
+});
