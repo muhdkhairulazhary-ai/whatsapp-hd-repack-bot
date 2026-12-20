@@ -28,10 +28,23 @@ export function memorySnapshot() {
     rssBytes: process.memoryUsage.rss(),
     cgroupBytes: number(readCgroup('memory.current') ?? readCgroup('memory/memory.usage_in_bytes')),
     inactiveFileBytes: number((/^total_inactive_file (\d+)$/m.exec(stat) ?? /^inactive_file (\d+)$/m.exec(stat))?.[1]),
+    // Page cache (cgroup v2 'file', v1 'total_cache'/'cache') minus tmpfs/shared memory, which cannot be dropped.
+    fileCacheBytes: number((/^file (\d+)$/m.exec(stat) ?? /^total_cache (\d+)$/m.exec(stat) ?? /^cache (\d+)$/m.exec(stat))?.[1]),
+    shmemBytes: number((/^shmem (\d+)$/m.exec(stat) ?? /^total_shmem (\d+)$/m.exec(stat))?.[1]),
     cgroupLimitBytes: number(readCgroup('memory.max') ?? readCgroup('memory/memory.limit_in_bytes')),
     oomEvents: number(/^oom (\d+)$/m.exec(events ?? '')?.[1]),
     oomKills: number(/^oom_kill (\d+)$/m.exec(events ?? '')?.[1])
   };
+}
+
+// Memory the container cannot give back: cgroup usage minus droppable page cache.
+// A freshly downloaded video sits in the page cache at full size, and counting it
+// as used made a 131 MB upload look like the server was out of memory.
+export function unreclaimableMemory(memory) {
+  const cache = Number.isSafeInteger(memory.fileCacheBytes)
+    ? Math.max(0, memory.fileCacheBytes - (memory.shmemBytes ?? 0))
+    : memory.inactiveFileBytes ?? 0;
+  return Math.max(memory.rssBytes ?? 0, (memory.cgroupBytes ?? 0) - cache);
 }
 
 // File cache is reclaimable. Only use cgroup readings when a real small
@@ -39,8 +52,7 @@ export function memorySnapshot() {
 export function mediaMemoryPressure(memory) {
   const limit = memory.cgroupLimitBytes;
   if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 512 * MIB) return false;
-  const used = Math.max(memory.rssBytes ?? 0, (memory.cgroupBytes ?? 0) - (memory.inactiveFileBytes ?? 0));
-  return used >= 0.9 * limit;
+  return unreclaimableMemory(memory) >= 0.9 * limit;
 }
 
 export function startRuntimeMonitor({ log, connection, intervalMs = 30_000 }) {
