@@ -11,6 +11,9 @@ function readCgroup(file) {
 
 const MIB = 1024 ** 2;
 export const HIGH_RES_TRANSCODE_HEADROOM = 768 * MIB;
+// A UHD HEVC 10-bit source decoded single-threaded and encoded at 1080p with the
+// status x264 settings peaked at 229 MiB (4K60 iPhone HLG, measured with VmHWM).
+export const DOWNSCALED_TRANSCODE_HEADROOM = 256 * MIB;
 
 export function mediaMemoryLimit({ cgroupLimitBytes }) {
   // A missing or unbounded cgroup must not make a small host look unlimited.

@@ -321,11 +321,20 @@ export function createMessageHandler({
           void sendText(sock, jid, text);
         };
         let hdrNoticeSent = false;
+        let downscaleNoticeSent = false;
         const repack = (source, target) => repackVideo(source, target, {
           preserveHdr,
           statusVideo: true, signal, onStage: timing, inputBytes: bytes, readMemory, maxOutputBytes,
           onSizePlan: fields => log.info?.(fields, 'HEVC output size budget'),
           onVideoStage: update => {
+            if (update.stage === 'downscale') {
+              log.info?.(update, 'High-resolution video downscaled to fit memory');
+              if (!downscaleNoticeSent) {
+                downscaleNoticeSent = true;
+                void sendText(sock, jid, `ℹ️ Video ${update.from.width}×${update.from.height} perlu ditukar dan memori pelayan tak cukup untuk resolusi penuh, jadi ia diproses pada ${update.to.width}×${update.to.height}. Untuk kekalkan 4K, guna .hdr auto (video HDR) atau rakam SDR.`);
+              }
+              return;
+            }
             if (update.stage === 'attempt') {
               if (update.copyDecision) log.info?.({ videoMode: update.videoMode, attempt: update.attempt, ...update.copyDecision }, 'Video copy decision');
               if (update.hdrSource && !hdrAuto && !hdrNoticeSent) {

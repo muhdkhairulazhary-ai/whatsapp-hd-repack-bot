@@ -102,3 +102,13 @@ truncate -s 350000 "$output"
   }), { reason: 'cancelled' });
   assert.equal((await readFile(count, 'utf8')).trim().split('\n').length, 3);
 });
+
+test('downscaleTarget fits UHD inside 1080p in the coded orientation and leaves smaller video alone', async () => {
+  const { downscaleTarget } = await import('../src/ffmpeg.js');
+  assert.deepEqual(downscaleTarget({ width: 3840, height: 2160 }), { width: 1920, height: 1080 });
+  assert.deepEqual(downscaleTarget({ width: 2160, height: 3840, sample_aspect_ratio: '1:1' }), { width: 1080, height: 1920 });
+  assert.deepEqual(downscaleTarget({ width: 2560, height: 1440, sample_aspect_ratio: 'N/A' }), { width: 1920, height: 1080 });
+  assert.deepEqual(downscaleTarget({ width: 4096, height: 2160 }), { width: 1920, height: 1012 });
+  assert.equal(downscaleTarget({ width: 1920, height: 1080 }), null);
+  assert.equal(downscaleTarget({ width: 3840, height: 2160, sample_aspect_ratio: '4:3' }), null);
+});
