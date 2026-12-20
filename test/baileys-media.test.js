@@ -623,3 +623,56 @@ test('.linkstudio explicitly reports an unavailable bridge and still follows the
   assert.equal(replies.length, 1);
   await onMessages.stop();
 });
+
+test('an admin .retry reply from the bot phone reprocesses the quoted member video', async t => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'wa-retry-test-'));
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
+  const fixture = path.join(tempRoot, 'source.mp4');
+  await run('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x568:rate=30',
+    '-f', 'lavfi', '-i', 'sine=frequency=1000', '-t', '0.25',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', fixture]);
+  const original = await readFile(fixture);
+  const downloads = [];
+  const sent = [];
+  const handler = createMessageHandler({
+    tempRoot, log: { info() {}, warn() {}, error() {} },
+    isAllowedSender: Object.assign(async () => false, { resolve: async () => ({}) }),
+    downloadMediaMessage: async msg => { downloads.push(msg); return Readable.from([original]); }
+  });
+  const sock = { user: { id: '60111:3@s.whatsapp.net' }, async sendMessage(jid, message) { sent.push({ jid, ...message }); } };
+  const member = '60123456789@s.whatsapp.net';
+  const quoted = { documentMessage: { mimetype: 'video/quicktime', fileName: 'IMG_1.MOV', mediaKey: 'k' } };
+  const retry = (id, contextInfo) => ({ type: 'notify', messages: [{
+    key: { remoteJid: member, id, fromMe: true },
+    message: { extendedTextMessage: { text: '.retry', contextInfo } }
+  }] });
+
+  await handler(sock, retry('r1', { stanzaId: 'orig-1', quotedMessage: quoted }));
+  assert.equal(downloads.length, 1);
+  assert.deepEqual(downloads[0].key, { remoteJid: member, id: 'orig-1', fromMe: false });
+  assert.deepEqual(downloads[0].message, quoted);
+  assert.ok(sent.some(message => message.jid === member && message.video), 'processed video goes to the member');
+  assert.ok(sent.some(message => message.jid === member && message.delete?.id === 'r1'), 'the .retry text is deleted');
+
+  // The same video can be retried again with a new .retry; the same stanza twice is one job.
+  await handler(sock, retry('r2', { stanzaId: 'orig-1', quotedMessage: quoted }));
+  await handler(sock, retry('r2', { stanzaId: 'orig-1', quotedMessage: quoted }));
+  assert.equal(downloads.length, 2);
+
+  // Without a quoted video the admin is told in their own chat, and the member gets nothing.
+  sent.length = 0;
+  await handler(sock, retry('r3', { stanzaId: 'x', quotedMessage: { conversation: 'hai' } }));
+  assert.equal(downloads.length, 2);
+  assert.ok(sent.some(message => message.jid === '60111@s.whatsapp.net' && message.text?.includes('Reply')));
+  assert.equal(sent.filter(message => message.jid === member && !message.delete).length, 0);
+
+  // A member typing .retry, or the admin sending a plain own message, does nothing.
+  sent.length = 0;
+  await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: member, id: 'm1' },
+    message: { extendedTextMessage: { text: '.retry', contextInfo: { stanzaId: 'orig-1', quotedMessage: quoted } } } }] });
+  await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: member, id: 'o1', fromMe: true },
+    message: { conversation: 'hello' } }] });
+  assert.equal(downloads.length, 2);
+  assert.deepEqual(sent, []);
+});
