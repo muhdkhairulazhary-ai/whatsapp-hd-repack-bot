@@ -7,7 +7,7 @@ import { createFfmpegProgressReader } from './ffmpeg-progress.js';
 import { createStderrDiagnostics, describeFfmpegInput } from './ffmpeg-diagnostics.js';
 import { planHevcSize } from './video-size.js';
 import { config } from './config.js';
-import { HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, memorySnapshot, timeStage } from './runtime-diagnostics.js';
+import { DOWNSCALED_TRANSCODE_HEADROOM, HIGH_RES_TRANSCODE_HEADROOM, mediaMemoryLimit, memorySnapshot, timeStage } from './runtime-diagnostics.js';
 
 export class VideoError extends Error {
   constructor(stage, reason, message, details = {}) {
@@ -105,12 +105,27 @@ export function hevcPreset(value = process.env.BOT_X264_PRESET) {
   return HEVC_PRESETS.has(preset) ? preset : 'ultrafast';
 }
 
-function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan) {
+// Even frame size that fits inside 1920x1080 in the source's own orientation, or null when the
+// source already fits or has non-square pixels (scaling those would change the verified aspect).
+export function downscaleTarget(video) {
+  const long = Math.max(video.width, video.height);
+  const short = Math.min(video.width, video.height);
+  const sar = video.sample_aspect_ratio;
+  if (!(long > 1920 || short > 1080) || (sar && sar !== 'N/A' && sar !== '1:1')) return null;
+  const factor = Math.min(1920 / long, 1080 / short);
+  const even = value => Math.max(2, Math.round(value * factor / 2) * 2);
+  return { width: even(video.width), height: even(video.height) };
+}
+
+function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fallback = false, sizePlan, scaleTo) {
   const copyVideo = !fallback && copyableVideo(video);
   const copyAudio = !fallback && compatibleAudio(audio);
   const hevc = video.codec_name === 'hevc';
   const keepMatrix = !fallback && standardRotation(video);
   const oddSize = video.width % 2 || video.height % 2;
+  // scaleTo is in coded orientation; without -noautorotate the frames reach the filter already rotated.
+  const turned = scaleTo && !keepMatrix && Math.abs(rotation(video)) % 180 === 90;
+  const scaled = scaleTo && (turned ? { width: scaleTo.height, height: scaleTo.width } : scaleTo);
   return {
     videoMode: copyVideo ? 'copy' : 'encode',
     audioMode: copyAudio ? 'copy' : audio ? 'encode' : 'silence',
@@ -123,7 +138,8 @@ function buildStatusArgs(inputPath, outputPath, { duration, video, audio }, fall
       ...(copyVideo ? ['-c:v', 'copy', ...(hevc ? ['-tag:v', 'hvc1'] : [])] : [
         '-c:v', 'libx264', '-preset', hevc ? hevcPreset() : 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
         ...(sizePlan ? ['-maxrate:v', `${sizePlan.videoKbps}k`, '-bufsize:v', `${sizePlan.bufferKbits}k`] : []),
-        ...(oddSize ? ['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] : []),
+        ...(scaled ? ['-vf', `scale=${scaled.width}:${scaled.height}:flags=bicubic,setsar=1`]
+          : oddSize ? ['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] : []),
         '-fps_mode:v', 'passthrough', '-enc_time_base:v', '-1',
         '-threads:v', '1', '-x264-params', hevc ? 'rc-lookahead=0:sync-lookahead=0:deblock=1,0,0:aq-mode=1' : 'rc-lookahead=8:sync-lookahead=0'
       ]),
@@ -441,6 +457,7 @@ export async function repackVideo(inputPath, outputPath, {
       throw new VideoError('validation', 'unsupported_video', 'HEVC dimensions must be even to preserve geometry without padding.');
     }
     let sizePlan;
+    let scaleTo;
     let attempt = 0;
     function checkCancellation() {
       if (signal?.aborted) {
@@ -454,21 +471,29 @@ export async function repackVideo(inputPath, outputPath, {
       const { videoMode, audioMode } = initial;
 
       // The single-threaded UHD HEVC benchmark alone reached 583 MiB.
-      // Check immediately before encoding, including after a failed remux.
-      if (videoMode === 'encode' && input.video.width * input.video.height > 1920 * 1080) {
+      // Check immediately before encoding, including after a failed remux. When full
+      // resolution does not fit, encode at 1080p instead of failing the job.
+      if (videoMode === 'encode' && !scaleTo && input.video.width * input.video.height > 1920 * 1080) {
         const memory = readMemory();
         const limit = mediaMemoryLimit(memory);
         const used = Math.max(memory.cgroupBytes ?? 0, memory.rssBytes ?? 0);
         const available = Math.max(0, limit - used);
         if (available < HIGH_RES_TRANSCODE_HEADROOM) {
-          throw new VideoError('validation', 'video_memory_budget', 'High-resolution transcode exceeds safe memory budget.', {
-            width: input.video.width, height: input.video.height, memoryLimitBytes: limit,
-            availableBytes: available, requiredBytes: HIGH_RES_TRANSCODE_HEADROOM
-          });
+          const target = downscaleTarget(input.video);
+          if (!target || available < DOWNSCALED_TRANSCODE_HEADROOM) {
+            throw new VideoError('validation', 'video_memory_budget', 'High-resolution transcode exceeds safe memory budget.', {
+              width: input.video.width, height: input.video.height, memoryLimitBytes: limit,
+              availableBytes: available, requiredBytes: target ? DOWNSCALED_TRANSCODE_HEADROOM : HIGH_RES_TRANSCODE_HEADROOM
+            });
+          }
+          scaleTo = target;
+          onVideoStage?.({ stage: 'downscale', from: { width: input.video.width, height: input.video.height },
+            to: target, availableBytes: available });
         }
       }
+      const encoded = scaleTo ? { ...input, video: { ...input.video, ...scaleTo } } : input;
       if (budget) {
-        sizePlan = planHevcSize(budget, retryKbps);
+        sizePlan = planHevcSize({ ...budget, video: encoded.video }, retryKbps);
         if (sizePlan.videoKbps < sizePlan.minimumKbps) {
           throw new VideoError('validation', 'size_quality_limit', 'The size budget is too low for this frame size and rate.', {
             limitBytes: maxOutputBytes, minimumVideoKbps: sizePlan.minimumKbps
@@ -476,7 +501,7 @@ export async function repackVideo(inputPath, outputPath, {
         }
         onSizePlan?.(sizePlan);
       }
-      const args = sizePlan ? buildStatusArgs(inputPath, outputPath, input, fallback, sizePlan).args : initial.args;
+      const args = sizePlan || scaleTo ? buildStatusArgs(inputPath, outputPath, input, fallback, sizePlan, scaleTo).args : initial.args;
       onVideoStage?.({ stage: 'attempt', videoMode, durationSeconds: input.duration, attempt: ++attempt,
         ...mediaMetrics(input, inputBytes), hdrSource: isHdrCandidate(input.video),
         copyDecision: fallback ? { copy: false, why: 'retry_after_failed_copy' } : copyDecision(input.video) });
@@ -498,9 +523,9 @@ export async function repackVideo(inputPath, outputPath, {
         }
         if (!output.size) throw new VideoError('verification', 'output_invalid', 'Empty output.');
         const metadata = await probeVideo(outputPath, true, signal, 'verification');
-        verifyStatusVideo(input, metadata, !fallback && standardRotation(input.video));
+        verifyStatusVideo(encoded, metadata, !fallback && standardRotation(input.video));
         return {
-          videoMode, audioMode, hdrSource,
+          videoMode, audioMode, hdrSource, ...(scaleTo && { downscaled: scaleTo }),
           input: mediaMetrics(input, inputBytes ?? (await stat(inputPath)).size),
           output: mediaMetrics(metadata, output.size)
         };

@@ -433,10 +433,24 @@ test('512 MiB refuses UHD HEVC before encoding and keeps UHD Smart Copy with an 
   await run('ffmpeg', [...fixture, '-c:v', 'libx264', '-preset', 'ultrafast', avc]);
 
   const mib = 1024 ** 2;
-  const readMemory = () => ({ cgroupLimitBytes: 512 * mib, cgroupBytes: 128 * mib, rssBytes: 80 * mib });
+  // 512 MiB limit with 300 MiB used leaves too little even for the 1080p downscale.
+  const readMemory = () => ({ cgroupLimitBytes: 512 * mib, cgroupBytes: 300 * mib, rssBytes: 80 * mib });
+  const roomy = () => ({ cgroupLimitBytes: 512 * mib, cgroupBytes: 128 * mib, rssBytes: 80 * mib });
   const { repackVideo } = await import('../src/ffmpeg.js');
   const output = path.join(dir, 'copy.mp4');
   const metrics = await repackVideo(avc, output, { statusVideo: true, readMemory });
+
+  // With room for a 1080p encode, a UHD source that must be re-encoded is downscaled instead of refused.
+  const scaledPath = path.join(dir, 'scaled.mp4');
+  const scaledStages = [];
+  const scaled = await repackVideo(hevc, scaledPath, { statusVideo: true, readMemory: roomy,
+    onVideoStage: update => scaledStages.push(update.stage) });
+  assert.equal(scaled.videoMode, 'encode');
+  assert.deepEqual(scaled.downscaled, { width: 1920, height: 1080 });
+  assert.equal(scaled.output.width, 1920);
+  assert.equal(scaled.output.height, 1080);
+  assert.equal(scaledStages[0], 'downscale');
+  await rm(scaledPath);
   assert.equal(metrics.videoMode, 'copy');
   assert.equal(metrics.output.width, 3840);
   assert.equal(metrics.output.height, 2160);
