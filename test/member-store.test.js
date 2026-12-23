@@ -72,7 +72,10 @@ test('owner adds a member with .allow, .allow last and removes with .remove', as
   assert.equal(sent.length, 0, 'strangers cannot use admin commands');
 
   await say(owner, '.allow last');
-  assert.match(sent.at(-1).text, /…5206 ditambah/);
+  assert.match(sent.at(-1).text, /…5206 ditambah\. Dia boleh guna bot sekarang\. Mesej alu-aluan telah dihantar/);
+  const welcome = sent.at(-2);
+  assert.equal(welcome.jid, friend, 'the welcome goes to the chat they wrote from');
+  assert.match(welcome.text, /Akses anda telah diaktifkan/);
   await say(friend, '.menu');
   assert.equal(sent.at(-1).jid, friend);
   assert.match(sent.at(-1).text, /MAIN MENU/);
@@ -105,6 +108,8 @@ test('.allow with a phone number also stores the LID WhatsApp reports for it', a
   };
   await say('60123456789@s.whatsapp.net', '.allow 01160655206');
   assert.match(sent.at(-1).text, /ditambah\. Dia boleh guna bot sekarang/);
+  assert.equal(sent.at(-2).jid, '95722607251683@lid', 'the welcome uses the LID WhatsApp reported');
+  assert.match(sent.at(-2).text, /Akses anda telah diaktifkan/);
   await say('95722607251683@lid', '.menu');
   assert.equal(sent.at(-1).jid, '95722607251683@lid');
   assert.match(sent.at(-1).text, /MAIN MENU/);
@@ -112,4 +117,20 @@ test('.allow with a phone number also stores the LID WhatsApp reports for it', a
   const before = sent.length;
   await say('95722607251683@lid', '.menu');
   assert.equal(sent.length, before, 'removing the number removes its LID too');
+});
+
+test('BOT_ALLOW_WELCOME=0 adds the member without messaging them', async t => {
+  const { command } = fakeRedis();
+  const members = createMemberStore(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members });
+  t.after(() => { handler.stop(); delete process.env.BOT_ALLOW_WELCOME; });
+  process.env.BOT_ALLOW_WELCOME = '0';
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: '60123456789@s.whatsapp.net', id: 'w1' },
+    message: { conversation: '.allow 60177777777' } }] });
+  await flush(); await flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].jid, '60123456789@s.whatsapp.net');
+  assert.doesNotMatch(sent[0].text, /alu-aluan/);
 });

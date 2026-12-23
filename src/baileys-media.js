@@ -156,6 +156,24 @@ export function createMessageHandler({
     return undefined;
   }
 
+  // Tell a newly allowed member they can start. Off with BOT_ALLOW_WELCOME=0, and never
+  // while WhatsApp has restricted the account from reaching out.
+  async function welcome(sock, target) {
+    if (/^(0|false|no|off)$/i.test(process.env.BOT_ALLOW_WELCOME ?? '') || deliveryGuard?.blocked) return false;
+    const p = branding.prefix;
+    const text = `🎬 ${branding.name} HD Bot\n\n✅ Akses anda telah diaktifkan\nAnda kini boleh menggunakan ${branding.name} HD Bot.\n\n`
+      + `📤 Hantar video sebagai Document untuk diproses dalam kualiti HD, kemudian forward ke Status.\n`
+      + `⚙️ Untuk video HDR iPhone, taip ${p}hdr auto.\n\nTaip ${p}menu untuk senarai arahan.\n\n${branding.tagline}`;
+    try {
+      await sock.sendMessage(target, { text });
+      log.info?.({ stage: 'member_welcome', outcome: 'sent' }, 'Member welcome message');
+      return true;
+    } catch {
+      log.warn?.({ stage: 'member_welcome', outcome: 'failed' }, 'Member welcome message');
+      return false;
+    }
+  }
+
   async function memberReply(sock, key, jid, action, argument) {
     const p = branding.prefix;
     if (!isAllowedSender) return 'Senarai nombor tidak aktif, jadi semua orang boleh guna bot. Set BOT_ALLOWED_NUMBERS dahulu.';
@@ -182,12 +200,17 @@ export function createMessageHandler({
     // cannot always map back to the phone number. Store the LID as well.
     const lid = entry.startsWith('lid:') ? undefined : await lidForPhone(sock, entry);
     if (action === 'allow') {
+      const deniedJid = lastDenied?.entry === entry || (lid && lastDenied?.entry === lid) ? lastDenied.jid : undefined;
       const added = await members.add(entry);
       const addedLid = lid ? await members.add(lid) : false;
       if (lastDenied?.entry === entry || (lid && lastDenied?.entry === lid)) lastDenied = undefined;
       if (!added && !addedLid) return `${shown} memang sudah ahli.`;
-      return lid ? `✅ ${shown} ditambah. Dia boleh guna bot sekarang.`
-        : `✅ ${shown} ditambah. Kalau dia masih tiada balasan, minta dia hantar ${p}menu dan taip ${p}allow last.`;
+      const lidEntry = entry.startsWith('lid:') ? entry : lid;
+      const welcomed = await welcome(sock, deniedJid
+        || (lidEntry ? `${lidEntry.slice(4)}@lid` : `${entry}@s.whatsapp.net`));
+      const note = welcomed ? ' Mesej alu-aluan telah dihantar kepadanya.' : '';
+      return lid || entry.startsWith('lid:') || deniedJid ? `✅ ${shown} ditambah. Dia boleh guna bot sekarang.${note}`
+        : `✅ ${shown} ditambah.${note} Kalau dia masih tiada balasan, minta dia hantar ${p}menu dan taip ${p}allow last.`;
     }
     const removed = await members.remove(entry);
     const removedLid = lid ? await members.remove(lid) : false;
@@ -503,7 +526,7 @@ export function createMessageHandler({
         // Stay silent: replying to strangers is what gets accounts flagged.
         if (trace) {
           const who = await isAllowedSender.resolve(sock, messageKey, jid);
-          lastDenied = { entry: who.phone || (who.lid && `lid:${who.lid}`), at: Date.now() };
+          lastDenied = { entry: who.phone || (who.lid && `lid:${who.lid}`), at: Date.now(), jid };
           // The LID is printed only on request, to copy into BOT_ALLOWED_NUMBERS as lid:<digits>.
           diagnostic('filtered', { reason: 'not_allowed', resolved: Boolean(who.phone),
             ...(process.env.BOT_ALLOWED_LOG_LID === '1' && who.lid && { lid: who.lid }) });
