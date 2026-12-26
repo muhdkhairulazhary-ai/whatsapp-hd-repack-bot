@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createMemberStore, parseMemberEntry } from '../src/member-store.js';
 import { createSenderFilter, parseAllowedNumbers } from '../src/baileys-allowlist.js';
 import { createMessageHandler } from '../src/baileys-media.js';
+import { createAccessRequests } from '../src/access-requests.js';
 
 const env = { BAILEYS_AUTH_REDIS_URL: 'https://redis.example.test', BAILEYS_AUTH_REDIS_TOKEN: 'fixture',
   BAILEYS_AUTH_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64') };
@@ -18,6 +19,27 @@ function fakeRedis() {
   return { sets, command };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
+// Sets for members plus hashes and counters for access requests.
+function requestRedis() {
+  const sets = new Map();
+  const hashes = new Map();
+  const counters = new Map();
+  const command = async ([verb, key, a, b]) => {
+    const set = sets.get(key) ?? new Set(); sets.set(key, set);
+    const hash = hashes.get(key) ?? new Map(); hashes.set(key, hash);
+    if (verb === 'SADD') { const had = set.has(a); set.add(a); return had ? 0 : 1; }
+    if (verb === 'SREM') return set.delete(a) ? 1 : 0;
+    if (verb === 'SMEMBERS') return [...set];
+    if (verb === 'HGET') return hash.get(a) ?? null;
+    if (verb === 'HSET') { hash.set(a, b); return 1; }
+    if (verb === 'HDEL') return hash.delete(a) ? 1 : 0;
+    if (verb === 'HGETALL') return [...hash].flat();
+    if (verb === 'INCR') { counters.set(key, (counters.get(key) ?? 0) + 1); return counters.get(key); }
+    if (verb === 'EXPIRE') return 1;
+    throw new Error('unexpected ' + verb);
+  };
+  return { command };
+}
 
 test('parses numbers, local numbers and LIDs', () => {
   assert.equal(parseMemberEntry('+60 12-345 6789'), '60123456789');
@@ -133,4 +155,70 @@ test('BOT_ALLOW_WELCOME=0 adds the member without messaging them', async t => {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jid, '60123456789@s.whatsapp.net');
   assert.doesNotMatch(sent[0].text, /alu-aluan/);
+});
+
+test('a stranger is asked for their TikTok once, the admin is notified, and .allow welcomes them', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members, requests });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'q' + (++n) }, message: { conversation: text } }] });
+    await flush(); await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  const stranger = '60143049394@s.whatsapp.net';
+
+  await say(stranger, 'hai');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].jid, stranger);
+  assert.match(sent[0].text, /Akses anda belum aktif[\s\S]*tiktok\.com\/@plushdstudio[\s\S]*username TikTok/);
+  await say(stranger, 'okey');
+  await say(stranger, '.menu');
+  assert.equal(sent.length, 1, 'no more replies until they give a username');
+
+  await say(stranger, 'nama.dia');
+  assert.match(sent.at(-2).text, /Permintaan diterima\nTikTok: @nama\.dia/);
+  assert.equal(sent.at(-2).jid, stranger);
+  assert.equal(sent.at(-1).jid, owner);
+  assert.match(sent.at(-1).text, /Permintaan akses\n…9394\nTikTok: @nama\.dia[\s\S]*\.allow 60143049394/);
+  const before = sent.length;
+  await say(stranger, 'bila boleh guna?');
+  assert.equal(sent.length, before, 'silent while waiting');
+
+  await say(owner, '.pending');
+  assert.match(sent.at(-1).text, /Menunggu kelulusan \(1\)[\s\S]*@nama\.dia[\s\S]*\.allow 60143049394/);
+  await say(owner, '.allow 60143049394');
+  assert.equal(sent.at(-2).jid, stranger);
+  assert.match(sent.at(-2).text, /Akses anda telah diaktifkan/);
+  assert.match(sent.at(-1).text, /ditambah\. Dia boleh guna bot sekarang\. Mesej alu-aluan/);
+  await say(owner, '.pending');
+  assert.match(sent.at(-1).text, /Tiada permintaan/);
+  await say(stranger, '.menu');
+  assert.match(sent.at(-1).text, /MAIN MENU/);
+});
+
+test('a website message with the TikTok username notifies the admin at once; .remove rejects it', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members, requests });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'w' + (++n) }, message: { conversation: text } }] });
+    await flush(); await flush();
+  };
+  await say('60155555555@s.whatsapp.net', 'Hai Shelby+, saya nak guna bot. TikTok saya: @peminat_1');
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].text, /Permintaan diterima\nTikTok: @peminat_1/);
+  assert.equal(sent[1].jid, '60123456789@s.whatsapp.net');
+  await say('60123456789@s.whatsapp.net', '.remove 60155555555');
+  assert.match(sent.at(-1).text, /Permintaan …5555 ditolak/);
 });
