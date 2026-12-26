@@ -255,8 +255,17 @@ export function createMessageHandler({
     if (action === 'members') {
       const list = await members.summary();
       return list.length
-        ? `Ahli tambahan (${list.length}):\n${list.join('\n')}\n\nAdmin dalam BOT_ALLOWED_NUMBERS tidak disenaraikan.`
+        ? `Ahli tambahan (${list.length}):\n${list.join('\n')}\n\n`
+          + `Buang ikut TikTok: ${p}remove @nama\nTetapkan TikTok ahli lama: ${p}allow 0123456789 @nama\n\nAdmin dalam BOT_ALLOWED_NUMBERS tidak disenaraikan.`
         : `Tiada ahli tambahan. Guna ${p}allow 60123456789 untuk tambah.`;
+    }
+    // ".allow 0123 @nama" tags the member with a TikTok username; ".remove @nama" removes by it.
+    const tagMatch = /(?:^|\s)@([A-Za-z0-9_.]{2,24})(?=\s|$)/.exec(argument);
+    const tagged = tagMatch?.[1].toLowerCase();
+    if (tagMatch) argument = argument.replace(tagMatch[0], ' ').trim();
+    if (action === 'remove' && tagged && !argument) {
+      const gone = await members.removeByTikTok(tagged);
+      return gone.length ? `🗑️ @${tagged} dibuang (${gone.join(' / ')}).` : `Tiada ahli dengan TikTok @${tagged}.`;
     }
     let entry;
     if (action === 'allow' && /^last$/i.test(argument)) {
@@ -283,14 +292,20 @@ export function createMessageHandler({
       }
       const added = await members.add(entry);
       const addedLid = lid ? await members.add(lid) : false;
+      const tiktok = tagged || pending?.tiktok;
+      if (tiktok) {
+        await members.setTikTok(entry, tiktok);
+        if (lid) await members.setTikTok(lid, tiktok);
+      }
       if (lastDenied?.entry === entry || (lid && lastDenied?.entry === lid)) lastDenied = undefined;
-      if (!added && !addedLid) return `${shown} memang sudah ahli.`;
+      if (!added && !addedLid) return tagged ? `${shown} memang sudah ahli. TikTok ditetapkan: @${tagged}.` : `${shown} memang sudah ahli.`;
       const lidEntry = entry.startsWith('lid:') ? entry : lid;
       const welcomed = await welcome(sock, deniedJid
         || (lidEntry ? `${lidEntry.slice(4)}@lid` : `${entry}@s.whatsapp.net`));
       const note = welcomed ? ' Mesej alu-aluan telah dihantar kepadanya.' : '';
-      return lid || entry.startsWith('lid:') || deniedJid ? `✅ ${shown} ditambah. Dia boleh guna bot sekarang.${note}`
-        : `✅ ${shown} ditambah.${note} Kalau dia masih tiada balasan, minta dia hantar ${p}menu dan taip ${p}allow last.`;
+      const named = tiktok ? ` (@${tiktok})` : '';
+      return lid || entry.startsWith('lid:') || deniedJid ? `✅ ${shown}${named} ditambah. Dia boleh guna bot sekarang.${note}`
+        : `✅ ${shown}${named} ditambah.${note} Kalau dia masih tiada balasan, minta dia hantar ${p}menu dan taip ${p}allow last.`;
     }
     const removed = await members.remove(entry);
     const removedLid = lid ? await members.remove(lid) : false;
