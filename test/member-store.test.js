@@ -176,6 +176,12 @@ test('a stranger is asked for their TikTok once, the admin is notified, and .all
 
   await say(stranger, 'hai');
   assert.equal(sent.length, 0, 'ordinary chat is not a bot request');
+  await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: stranger, id: 'img1' },
+    message: { imageMessage: { mimetype: 'image/jpeg' } } }] });
+  await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: stranger, id: 'vid1' },
+    message: { videoMessage: { mimetype: 'video/mp4' } } }] });
+  await flush(); await flush();
+  assert.equal(sent.length, 0, 'photos and videos from strangers get nothing');
   await say(stranger, '.menu');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jid, stranger);

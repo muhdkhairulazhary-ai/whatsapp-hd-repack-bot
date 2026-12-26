@@ -193,11 +193,12 @@ export function createMessageHandler({
       + `Semak dia follow @${tiktokHandle}, kemudian taip:\n${branding.prefix}allow ${entry}`;
     for (const owner of ownerJids()) await sendText(sock, owner, text);
   }
-  // Only a message that is clearly meant for the bot starts a request: media, a bot
-  // command, or text naming the bot or TikTok (as the website message does).
-  const wantsBot = (text, hasMedia) => hasMedia || text.trimStart().startsWith(branding.prefix)
+  // Only text clearly meant for the bot starts a request: a bot command, or text naming
+  // the bot or TikTok (as the website message does). Photos and videos never do, because
+  // friends send those to this personal number too.
+  const wantsBot = text => text.trimStart().startsWith(branding.prefix)
     || /^\s*(menu|help|ping)\b/i.test(text) || /\b(shelby|tiktok|bot)\b/i.test(text);
-  async function accessRequest(sock, jid, entry, text, hasMedia, aliasJid) {
+  async function accessRequest(sock, jid, entry, text, aliasJid) {
     if (!requestsOn() || deliveryGuard?.blocked || !entry) return;
     try {
       if (await requests.isPersonal(jid) || (aliasJid && await requests.isPersonal(aliasJid))) return;
@@ -208,7 +209,7 @@ export function createMessageHandler({
     try {
       const pending = await requests.get(entry);
       if (!pending) {
-        if (!wantsBot(text, hasMedia)) return;
+        if (!wantsBot(text)) return;
         if (!(Number.isSafeInteger(requestLimit) && requestLimit > 0 && await requests.admit(requestLimit))) {
           log.info?.({ stage: 'access_request', outcome: 'daily_limit' }, 'Access request');
           return;
@@ -620,9 +621,7 @@ export function createMessageHandler({
           seen.add(key);
           if (seen.size > 2048) seen.delete(seen.values().next().value);
         }
-        const body = msg.message?.ephemeralMessage?.message || msg.message || {};
-        const hasMedia = Boolean(body.videoMessage || body.imageMessage || body.documentMessage || body.documentWithCaptionMessage);
-        await accessRequest(sock, jid, deniedEntry, text, hasMedia, alias || undefined);
+        await accessRequest(sock, jid, deniedEntry, text, alias || undefined);
         if (trace) {
           // The LID is printed only on request, to copy into BOT_ALLOWED_NUMBERS as lid:<digits>.
           diagnostic('filtered', { reason: 'not_allowed', resolved: Boolean(who.phone),
