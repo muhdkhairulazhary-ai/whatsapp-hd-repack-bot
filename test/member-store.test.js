@@ -63,7 +63,7 @@ test('store is off without Redis and keeps no full number in Redis', async () =>
   assert.equal(await store.has('601160655206'), true);
   assert.equal(await store.has('60199999999'), false);
   assert.doesNotMatch(JSON.stringify([...sets.values()].map(s => [...s])), /601160655206/);
-  assert.deepEqual(await store.summary(), ['…5206']);
+  assert.deepEqual(await store.summary(), { tagged: [], plain: ['…5206'] });
   assert.equal(await store.remove('601160655206'), true);
   assert.equal(await store.has('601160655206'), false);
 });
@@ -280,13 +280,11 @@ test('members show their TikTok username and can be removed by it', async t => {
   await say(owner, '.allow 0199999999 @lama.user');
   await say(owner, '.members');
   const list = sent.at(-1).text;
-  assert.match(list, /@lama\.user · …9999/);
-  assert.match(list, /@peminat_2 · …7777 \/ LID …3333/);
-  assert.match(list, /\n…8888\n/);
+  assert.match(list, /^👥 Ahli Shelby\+ HD Bot · 3\n\n🎵 Ada TikTok \(2\)\n1\. @lama\.user · …9999\n2\. @peminat_2 · …7777 \/ ID …3333\n\n📵 Belum ada TikTok \(1\)\n3\. …8888\n\n━/);
   await say(owner, '.allow 0188888888 @lama2');
   assert.match(sent.at(-1).text, /memang sudah ahli\. TikTok ditetapkan: @lama2/);
   await say(owner, '.remove @peminat_2');
-  assert.match(sent.at(-1).text, /@peminat_2 dibuang \(…7777 \/ LID …3333\)|@peminat_2 dibuang \(LID …3333 \/ …7777\)/);
+  assert.match(sent.at(-1).text, /@peminat_2 dibuang \((…7777 \/ ID …3333|ID …3333 \/ …7777)\)/);
   await say(owner, '.remove @tiada');
   assert.match(sent.at(-1).text, /Tiada ahli dengan TikTok @tiada/);
   await say(owner, '.members');

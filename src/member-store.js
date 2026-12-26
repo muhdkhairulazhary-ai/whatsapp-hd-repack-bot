@@ -67,12 +67,13 @@ export function createMemberStore(env = process.env, command) {
         await run(['SREM', SET_KEY, tags[i]]);
         await run(['HDEL', TIKTOK_KEY, tags[i]]);
         const [, kind, last4] = tags[i].split(':');
-        shown.push(kind === 'lid' ? `LID …${last4}` : `…${last4}`);
+        shown.push(kind === 'lid' ? `ID …${last4}` : `…${last4}`);
       }
       cache = undefined;
       return shown;
     },
-    // One line per member: entries sharing a TikTok username are shown together.
+    // Members grouped for display: those with a TikTok username (their phone and LID
+    // entries together), then the rest, phone numbers before LIDs.
     async summary() {
       cache = undefined;
       const tags = new Map();
@@ -80,8 +81,9 @@ export function createMemberStore(env = process.env, command) {
       for (let i = 0; i + 1 < flat.length; i += 2) tags.set(flat[i], flat[i + 1]);
       const label = value => {
         const [, kind, last4] = value.split(':');
-        return kind === 'lid' ? `LID …${last4}` : `…${last4}`;
+        return kind === 'lid' ? `ID …${last4}` : `…${last4}`;
       };
+      const byKind = (a, b) => a.startsWith('ID') - b.startsWith('ID') || a.localeCompare(b);
       const grouped = new Map();
       const plain = [];
       for (const value of await list()) {
@@ -89,8 +91,11 @@ export function createMemberStore(env = process.env, command) {
         if (!tiktok) plain.push(label(value));
         else grouped.set(tiktok, [...(grouped.get(tiktok) ?? []), label(value)]);
       }
-      const tagged = [...grouped].map(([tiktok, labels]) => `@${tiktok} · ${labels.sort((a, b) => a.startsWith('LID') - b.startsWith('LID')).join(' / ')}`);
-      return [...tagged.sort(), ...plain.sort()];
+      return {
+        tagged: [...grouped].map(([tiktok, labels]) => ({ tiktok, labels: labels.sort(byKind) }))
+          .sort((a, b) => a.tiktok.localeCompare(b.tiktok)),
+        plain: plain.sort(byKind)
+      };
     }
   };
 }
