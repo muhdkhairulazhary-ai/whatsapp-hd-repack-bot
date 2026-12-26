@@ -9,11 +9,16 @@ const env = { BAILEYS_AUTH_REDIS_URL: 'https://redis.example.test', BAILEYS_AUTH
   BAILEYS_AUTH_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64') };
 function fakeRedis() {
   const sets = new Map();
-  const command = async ([verb, key, value]) => {
+  const hashes = new Map();
+  const command = async ([verb, key, value, extra]) => {
     const set = sets.get(key) ?? new Set(); sets.set(key, set);
+    const hash = hashes.get(key) ?? new Map(); hashes.set(key, hash);
     if (verb === 'SADD') { const had = set.has(value); set.add(value); return had ? 0 : 1; }
     if (verb === 'SREM') return set.delete(value) ? 1 : 0;
     if (verb === 'SMEMBERS') return [...set];
+    if (verb === 'HSET') { hash.set(value, extra); return 1; }
+    if (verb === 'HDEL') return hash.delete(value) ? 1 : 0;
+    if (verb === 'HGETALL') return [...hash].flat();
     throw new Error('unexpected ' + verb);
   };
   return { sets, command };
@@ -249,4 +254,41 @@ test('no access request in a chat the owner has written in from the phone', asyn
   await deliver({ remoteJid: friend, id: 'p2' }, 'Bot tiktok apa tu? .menu');
   await deliver({ remoteJid: friend, id: 'p3' }, '.menu');
   assert.deepEqual(sent, [], 'personal chats never get bot replies');
+});
+
+test('members show their TikTok username and can be removed by it', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members, requests });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = {
+    sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; },
+    onWhatsApp: async number => String(number).startsWith('60177777777') ? [{ exists: true, lid: '111122223333@lid' }] : []
+  };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 't' + (++n) }, message: { conversation: text } }] });
+    await flush(); await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  await say('60177777777@s.whatsapp.net', 'Hai Shelby+ HD Bot, saya dah follow @plushdstudio dan nak guna bot. TikTok saya: @peminat_2');
+  await say(owner, '.allow 60177777777');
+  assert.match(sent.at(-1).text, /…7777 \(@peminat_2\) ditambah/);
+  await say(owner, '.allow 0188888888');
+  await say(owner, '.allow 0199999999 @lama.user');
+  await say(owner, '.members');
+  const list = sent.at(-1).text;
+  assert.match(list, /@lama\.user · …9999/);
+  assert.match(list, /@peminat_2 · …7777 \/ LID …3333/);
+  assert.match(list, /\n…8888\n/);
+  await say(owner, '.allow 0188888888 @lama2');
+  assert.match(sent.at(-1).text, /memang sudah ahli\. TikTok ditetapkan: @lama2/);
+  await say(owner, '.remove @peminat_2');
+  assert.match(sent.at(-1).text, /@peminat_2 dibuang \(…7777 \/ LID …3333\)|@peminat_2 dibuang \(LID …3333 \/ …7777\)/);
+  await say(owner, '.remove @tiada');
+  assert.match(sent.at(-1).text, /Tiada ahli dengan TikTok @tiada/);
+  await say(owner, '.members');
+  assert.doesNotMatch(sent.at(-1).text, /peminat_2|7777/);
 });

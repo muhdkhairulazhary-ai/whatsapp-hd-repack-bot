@@ -3,6 +3,8 @@ import { redisRestUrl } from './redis-rest-url.js';
 import { redisCommand } from './admin/analytics.js';
 
 const SET_KEY = 'shelby:members:v1';
+// TikTok username per stored member value (the value already hides the number).
+const TIKTOK_KEY = 'shelby:members:tiktok:v1';
 
 // Normalises what an admin types after .allow/.remove: "+60 12-345 6789",
 // "0123456789" (local, given the default country code) or "lid:123...".
@@ -49,15 +51,46 @@ export function createMemberStore(env = process.env, command) {
     },
     async remove(entry) {
       const removed = await run(['SREM', SET_KEY, member(entry)]);
+      await run(['HDEL', TIKTOK_KEY, member(entry)]);
       cache = undefined;
       return Number(removed) > 0;
     },
+    async setTikTok(entry, tiktok) {
+      await run(['HSET', TIKTOK_KEY, member(entry), tiktok]);
+    },
+    // Removes every stored entry (phone and LID) tagged with this TikTok username.
+    async removeByTikTok(tiktok) {
+      const tags = await run(['HGETALL', TIKTOK_KEY]) ?? [];
+      const shown = [];
+      for (let i = 0; i + 1 < tags.length; i += 2) {
+        if (tags[i + 1] !== tiktok) continue;
+        await run(['SREM', SET_KEY, tags[i]]);
+        await run(['HDEL', TIKTOK_KEY, tags[i]]);
+        const [, kind, last4] = tags[i].split(':');
+        shown.push(kind === 'lid' ? `LID …${last4}` : `…${last4}`);
+      }
+      cache = undefined;
+      return shown;
+    },
+    // One line per member: entries sharing a TikTok username are shown together.
     async summary() {
       cache = undefined;
-      return [...await list()].map(value => {
+      const tags = new Map();
+      const flat = await run(['HGETALL', TIKTOK_KEY]) ?? [];
+      for (let i = 0; i + 1 < flat.length; i += 2) tags.set(flat[i], flat[i + 1]);
+      const label = value => {
         const [, kind, last4] = value.split(':');
         return kind === 'lid' ? `LID …${last4}` : `…${last4}`;
-      }).sort();
+      };
+      const grouped = new Map();
+      const plain = [];
+      for (const value of await list()) {
+        const tiktok = tags.get(value);
+        if (!tiktok) plain.push(label(value));
+        else grouped.set(tiktok, [...(grouped.get(tiktok) ?? []), label(value)]);
+      }
+      const tagged = [...grouped].map(([tiktok, labels]) => `@${tiktok} · ${labels.sort((a, b) => a.startsWith('LID') - b.startsWith('LID')).join(' / ')}`);
+      return [...tagged.sort(), ...plain.sort()];
     }
   };
 }
