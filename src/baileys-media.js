@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { sendProcessedMedia } from './baileys-send-media.js';
 import { createSenderFilter, parseAllowedNumbers } from './baileys-allowlist.js';
 import { createMemberStore, parseMemberEntry } from './member-store.js';
+import { createAccessRequests, parseTikTok } from './access-requests.js';
 import { createCommandReceipts } from './baileys-command-receipts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -102,7 +103,8 @@ export function createMessageHandler({
   readMemory = memorySnapshot, progressOptions, telemetry,
   allowedNumbers = process.env.BOT_ALLOWED_NUMBERS,
   splitSeconds = process.env.BOT_SPLIT_SECONDS,
-  members = createMemberStore()
+  members = createMemberStore(),
+  requests = createAccessRequests()
 }) {
   const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers), members);
   // The last sender the allow-list turned away, so an owner can admit them with ".allow last".
@@ -174,11 +176,73 @@ export function createMessageHandler({
     }
   }
 
+  // Strangers get one reply asking them to follow on TikTok and send their username; the
+  // admin is told once they have. Off with BOT_ACCESS_REQUESTS=0, capped per day, and
+  // never while WhatsApp restricts the account.
+  const tiktokHandle = (process.env.BOT_TIKTOK_USERNAME?.trim() || 'plushdstudio').replace(/^@/, '');
+  const requestLimit = Number(process.env.BOT_ACCESS_REQUEST_DAILY ?? 30);
+  const requestsOn = () => requests && isAllowedSender && !/^(0|false|no|off)$/i.test(process.env.BOT_ACCESS_REQUESTS ?? '');
+  const shownEntry = entry => entry.startsWith('lid:') ? `LID …${entry.slice(-4)}` : `…${entry.slice(-4)}`;
+  function ownerJids() {
+    const owners = [...(parseAllowedNumbers(allowedNumbers) ?? [])];
+    const phones = owners.filter(entry => !entry.startsWith('lid:')).map(entry => `${entry}@s.whatsapp.net`);
+    return phones.length ? phones : owners.map(entry => `${entry.slice(4)}@lid`);
+  }
+  async function notifyOwners(sock, entry, tiktok) {
+    const text = `🆕 Permintaan akses\n${shownEntry(entry)}\nTikTok: @${tiktok}\nhttps://www.tiktok.com/@${tiktok}\n\n`
+      + `Semak dia follow @${tiktokHandle}, kemudian taip:\n${branding.prefix}allow ${entry}`;
+    for (const owner of ownerJids()) await sendText(sock, owner, text);
+  }
+  async function accessRequest(sock, jid, entry, text) {
+    if (!requestsOn() || deliveryGuard?.blocked || !entry) return;
+    const title = `🎬 ${branding.name} HD Bot`;
+    const received = tiktok => `${title}\n\n✅ Permintaan diterima\nTikTok: @${tiktok}\n\n`
+      + 'Admin akan semak follow anda dan aktifkan akses. Anda akan dimaklumkan di sini.';
+    try {
+      const pending = await requests.get(entry);
+      if (!pending) {
+        if (!(Number.isSafeInteger(requestLimit) && requestLimit > 0 && await requests.admit(requestLimit))) {
+          log.info?.({ stage: 'access_request', outcome: 'daily_limit' }, 'Access request');
+          return;
+        }
+        const tiktok = parseTikTok(text);
+        await requests.save(entry, { jid, at: Date.now(), ...(tiktok && { tiktok }) });
+        log.info?.({ stage: 'access_request', outcome: tiktok ? 'received' : 'asked' }, 'Access request');
+        if (tiktok) {
+          await sendText(sock, jid, received(tiktok));
+          await notifyOwners(sock, entry, tiktok);
+        } else {
+          await sendText(sock, jid, `${title}\n\n⏳ Akses anda belum aktif.\n\n`
+            + `1️⃣ Follow TikTok: https://www.tiktok.com/@${tiktokHandle}\n`
+            + '2️⃣ Balas mesej ini dengan username TikTok anda (contoh: @namaanda)\n\n'
+            + 'Admin akan semak dan aktifkan akses anda.');
+        }
+        return;
+      }
+      const tiktok = !pending.tiktok && parseTikTok(text, { bare: true });
+      if (!tiktok) return;
+      await requests.save(entry, { ...pending, jid, tiktok });
+      log.info?.({ stage: 'access_request', outcome: 'received' }, 'Access request');
+      await sendText(sock, jid, received(tiktok));
+      await notifyOwners(sock, entry, tiktok);
+    } catch {
+      log.warn?.({ stage: 'access_request', outcome: 'failed' }, 'Access request');
+    }
+  }
+
   async function memberReply(sock, key, jid, action, argument) {
     const p = branding.prefix;
     if (!isAllowedSender) return 'Senarai nombor tidak aktif, jadi semua orang boleh guna bot. Set BOT_ALLOWED_NUMBERS dahulu.';
     if (!(await isAllowedSender.isOwner(sock, key, jid))) return 'Arahan ini untuk admin sahaja.';
     if (!members) return 'Tambah ahli dari WhatsApp perlukan Redis (BAILEYS_AUTH_REDIS_URL, BAILEYS_AUTH_REDIS_TOKEN, BAILEYS_AUTH_ENCRYPTION_KEY).';
+    if (action === 'pending') {
+      if (!requests) return 'Senarai permintaan perlukan Redis.';
+      const list = await requests.list();
+      if (!list.length) return 'Tiada permintaan akses yang menunggu.';
+      return `⏳ Menunggu kelulusan (${list.length}):\n\n` + list.map((item, i) =>
+        `${i + 1}. ${shownEntry(item.entry)} · ${item.tiktok ? `@${item.tiktok}` : 'belum beri TikTok'}\n   ${p}allow ${item.entry}`).join('\n\n')
+        + `\n\nTolak dengan ${p}remove <nombor>.`;
+    }
     if (action === 'members') {
       const list = await members.summary();
       return list.length
@@ -200,7 +264,14 @@ export function createMessageHandler({
     // cannot always map back to the phone number. Store the LID as well.
     const lid = entry.startsWith('lid:') ? undefined : await lidForPhone(sock, entry);
     if (action === 'allow') {
-      const deniedJid = lastDenied?.entry === entry || (lid && lastDenied?.entry === lid) ? lastDenied.jid : undefined;
+      const pending = requests && (await requests.get(entry).catch(() => undefined)
+        || (lid && await requests.get(lid).catch(() => undefined)));
+      const deniedJid = pending?.jid
+        || (lastDenied?.entry === entry || (lid && lastDenied?.entry === lid) ? lastDenied.jid : undefined);
+      if (requests) {
+        await requests.remove(entry).catch(() => {});
+        if (lid) await requests.remove(lid).catch(() => {});
+      }
       const added = await members.add(entry);
       const addedLid = lid ? await members.add(lid) : false;
       if (lastDenied?.entry === entry || (lid && lastDenied?.entry === lid)) lastDenied = undefined;
@@ -214,6 +285,8 @@ export function createMessageHandler({
     }
     const removed = await members.remove(entry);
     const removedLid = lid ? await members.remove(lid) : false;
+    const dropped = requests ? (await requests.remove(entry).catch(() => false)) || (lid ? await requests.remove(lid).catch(() => false) : false) : false;
+    if (!removed && !removedLid && dropped) return `🗑️ Permintaan ${shown} ditolak.`;
     return removed || removedLid ? `🗑️ ${shown} dibuang.` : `${shown} bukan ahli tambahan.`;
   }
 
@@ -523,10 +596,17 @@ export function createMessageHandler({
         continue;
       }
       if (!retry && isAllowedSender && !(await isAllowedSender(sock, messageKey, jid))) {
-        // Stay silent: replying to strangers is what gets accounts flagged.
+        // Strangers get at most the one access-request exchange; otherwise stay silent,
+        // because replying to strangers is what gets accounts flagged.
+        const who = await isAllowedSender.resolve(sock, messageKey, jid);
+        const deniedEntry = who.phone || (who.lid && `lid:${who.lid}`);
+        lastDenied = { entry: deniedEntry, at: Date.now(), jid };
+        if (key) {
+          seen.add(key);
+          if (seen.size > 2048) seen.delete(seen.values().next().value);
+        }
+        await accessRequest(sock, jid, deniedEntry, text);
         if (trace) {
-          const who = await isAllowedSender.resolve(sock, messageKey, jid);
-          lastDenied = { entry: who.phone || (who.lid && `lid:${who.lid}`), at: Date.now(), jid };
           // The LID is printed only on request, to copy into BOT_ALLOWED_NUMBERS as lid:<digits>.
           diagnostic('filtered', { reason: 'not_allowed', resolved: Boolean(who.phone),
             ...(process.env.BOT_ALLOWED_LOG_LID === '1' && who.lid && { lid: who.lid }) });
@@ -552,7 +632,7 @@ export function createMessageHandler({
               : 'Pautan WhatsApp ke Web Studio tidak tersedia buat masa ini. Anda masih boleh muat turun video di Web Studio.';
           } else {
             const [action] = text.trim().toLowerCase().split(/\s/, 1);
-            const memberCommand = [branding.prefix + 'allow', branding.prefix + 'remove', branding.prefix + 'members'].includes(action);
+            const memberCommand = [branding.prefix + 'allow', branding.prefix + 'remove', branding.prefix + 'members', branding.prefix + 'pending'].includes(action);
             if (memberCommand) {
               reply = await memberReply(sock, messageKey, jid, action.slice(branding.prefix.length), text.trim().split(/\s+/).slice(1).join(' '));
             } else {
