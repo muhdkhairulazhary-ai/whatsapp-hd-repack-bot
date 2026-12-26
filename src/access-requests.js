@@ -3,6 +3,7 @@ import { redisRestUrl } from './redis-rest-url.js';
 import { redisCommand } from './admin/analytics.js';
 
 const HASH_KEY = 'shelby:pending:v1';
+const PERSONAL_KEY = 'shelby:personal:v1';
 const DAY_KEY = 'shelby:pending:day:';
 const KEEP_MS = 7 * 24 * 60 * 60_000;
 // Short replies that are not usernames.
@@ -13,16 +14,21 @@ const COMMON_REPLIES = new Set(['hai', 'hello', 'helo', 'okay', 'okey', 'oke', '
 // TikTok usernames are 2-24 letters, digits, "_" or ".".
 // A bare word is only taken when { bare: true }, i.e. as the reply to our question;
 // otherwise "hai" or "menu" would look like a username.
-export function parseTikTok(text, { bare: allowBare = false } = {}) {
+export function parseTikTok(text, { bare: allowBare = false, exclude } = {}) {
   const raw = String(text ?? '').trim();
   if (!raw) return null;
-  const url = /tiktok\.com\/@([A-Za-z0-9_.]{2,24})/i.exec(raw);
-  if (url) return url[1].toLowerCase();
-  const at = /(?:^|\s|:)@([A-Za-z0-9_.]{2,24})(?![A-Za-z0-9_.])/.exec(raw);
-  if (at) return at[1].toLowerCase();
+  const skip = String(exclude ?? '').replace(/^@/, '').toLowerCase();
+  // "TikTok saya: @nama" wins over any other handle in the text (the website text also names ours).
+  const labelled = /tiktok[^@\n]{0,20}:\s*@?([A-Za-z0-9_.]{2,24})/i.exec(raw);
+  const candidates = [
+    ...(labelled ? [labelled[1]] : []),
+    ...[...raw.matchAll(/tiktok\.com\/@([A-Za-z0-9_.]{2,24})/gi)].map(match => match[1]),
+    ...[...raw.matchAll(/(?:^|\s|:)@([A-Za-z0-9_.]{2,24})(?![A-Za-z0-9_.])/g)].map(match => match[1])
+  ].map(name => name.toLowerCase()).filter(name => name !== skip && /[a-z0-9]/.test(name));
+  if (candidates.length) return candidates[0];
   const bare = allowBare && /^([A-Za-z0-9_.]{3,24})$/.exec(raw);
   const word = bare && bare[1].toLowerCase();
-  return word && /[a-z]/.test(word) && !raw.startsWith('.') && !COMMON_REPLIES.has(word) ? word : null;
+  return word && word !== skip && /[a-z]/.test(word) && !raw.startsWith('.') && !COMMON_REPLIES.has(word) ? word : null;
 }
 
 function malaysiaDay(now) {
@@ -64,8 +70,25 @@ export function createAccessRequests(env = process.env, command, now = Date.now)
     return value;
   }
 
+  const personalField = jid => createHmac('sha256', secret).update('personal-v1\0' + jid).digest('hex').slice(0, 32);
+  const personal = new Set();
   return {
     get,
+    // Chats the account owner has written in from the phone. The bot never sends
+    // access requests there, because the same number is used for personal chats.
+    async markPersonal(jid) {
+      const id = personalField(jid);
+      if (personal.has(id)) return;
+      personal.add(id);
+      await run(['SADD', PERSONAL_KEY, id]);
+    },
+    async isPersonal(jid) {
+      const id = personalField(jid);
+      if (personal.has(id)) return true;
+      const found = Number(await run(['SISMEMBER', PERSONAL_KEY, id])) === 1;
+      if (found) personal.add(id);
+      return found;
+    },
     async save(entry, value) {
       await run(['HSET', HASH_KEY, field(entry), seal({ ...value, entry })]);
     },

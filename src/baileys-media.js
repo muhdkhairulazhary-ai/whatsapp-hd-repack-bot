@@ -193,19 +193,27 @@ export function createMessageHandler({
       + `Semak dia follow @${tiktokHandle}, kemudian taip:\n${branding.prefix}allow ${entry}`;
     for (const owner of ownerJids()) await sendText(sock, owner, text);
   }
-  async function accessRequest(sock, jid, entry, text) {
+  // Only a message that is clearly meant for the bot starts a request: media, a bot
+  // command, or text naming the bot or TikTok (as the website message does).
+  const wantsBot = (text, hasMedia) => hasMedia || text.trimStart().startsWith(branding.prefix)
+    || /^\s*(menu|help|ping)\b/i.test(text) || /\b(shelby|tiktok|bot)\b/i.test(text);
+  async function accessRequest(sock, jid, entry, text, hasMedia, aliasJid) {
     if (!requestsOn() || deliveryGuard?.blocked || !entry) return;
+    try {
+      if (await requests.isPersonal(jid) || (aliasJid && await requests.isPersonal(aliasJid))) return;
+    } catch { return; }
     const title = `🎬 ${branding.name} HD Bot`;
     const received = tiktok => `${title}\n\n✅ Permintaan diterima\nTikTok: @${tiktok}\n\n`
       + 'Admin akan semak follow anda dan aktifkan akses. Anda akan dimaklumkan di sini.';
     try {
       const pending = await requests.get(entry);
       if (!pending) {
+        if (!wantsBot(text, hasMedia)) return;
         if (!(Number.isSafeInteger(requestLimit) && requestLimit > 0 && await requests.admit(requestLimit))) {
           log.info?.({ stage: 'access_request', outcome: 'daily_limit' }, 'Access request');
           return;
         }
-        const tiktok = parseTikTok(text);
+        const tiktok = parseTikTok(text, { exclude: tiktokHandle });
         await requests.save(entry, { jid, at: Date.now(), ...(tiktok && { tiktok }) });
         log.info?.({ stage: 'access_request', outcome: tiktok ? 'received' : 'asked' }, 'Access request');
         if (tiktok) {
@@ -219,7 +227,7 @@ export function createMessageHandler({
         }
         return;
       }
-      const tiktok = !pending.tiktok && parseTikTok(text, { bare: true });
+      const tiktok = !pending.tiktok && parseTikTok(text, { bare: true, exclude: tiktokHandle });
       if (!tiktok) return;
       await requests.save(entry, { ...pending, jid, tiktok });
       log.info?.({ stage: 'access_request', outcome: 'received' }, 'Access request');
@@ -589,6 +597,13 @@ export function createMessageHandler({
       }
       // A retry is keyed by the admin's own ".retry" message, so the same video can be retried again.
       const key = messageKey.id && `${dedupJid}:${retry ? 'retry:' : ''}${messageKey.id}`;
+      if (messageKey.fromMe && !retry && address !== 'other' && requests) {
+        // The owner chatting from the phone marks the chat as personal: no access requests there.
+        void Promise.resolve().then(async () => {
+          await requests.markPersonal(jid);
+          if (alias) await requests.markPersonal(alias);
+        }).catch(() => {});
+      }
       const skipped = messageKey.fromMe && !retry ? 'own_message' : address === 'other' ? 'unsupported_chat' :
         !msg.message ? 'missing_body' : key && (seen.has(key) || accepted.has(key)) ? 'duplicate' : null;
       if (skipped) {
@@ -605,7 +620,9 @@ export function createMessageHandler({
           seen.add(key);
           if (seen.size > 2048) seen.delete(seen.values().next().value);
         }
-        await accessRequest(sock, jid, deniedEntry, text);
+        const body = msg.message?.ephemeralMessage?.message || msg.message || {};
+        const hasMedia = Boolean(body.videoMessage || body.imageMessage || body.documentMessage || body.documentWithCaptionMessage);
+        await accessRequest(sock, jid, deniedEntry, text, hasMedia, alias || undefined);
         if (trace) {
           // The LID is printed only on request, to copy into BOT_ALLOWED_NUMBERS as lid:<digits>.
           diagnostic('filtered', { reason: 'not_allowed', resolved: Boolean(who.phone),

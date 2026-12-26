@@ -30,6 +30,7 @@ function requestRedis() {
     if (verb === 'SADD') { const had = set.has(a); set.add(a); return had ? 0 : 1; }
     if (verb === 'SREM') return set.delete(a) ? 1 : 0;
     if (verb === 'SMEMBERS') return [...set];
+    if (verb === 'SISMEMBER') return set.has(a) ? 1 : 0;
     if (verb === 'HGET') return hash.get(a) ?? null;
     if (verb === 'HSET') { hash.set(a, b); return 1; }
     if (verb === 'HDEL') return hash.delete(a) ? 1 : 0;
@@ -174,6 +175,8 @@ test('a stranger is asked for their TikTok once, the admin is notified, and .all
   const stranger = '60143049394@s.whatsapp.net';
 
   await say(stranger, 'hai');
+  assert.equal(sent.length, 0, 'ordinary chat is not a bot request');
+  await say(stranger, '.menu');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jid, stranger);
   assert.match(sent[0].text, /Akses anda belum aktif[\s\S]*tiktok\.com\/@plushdstudio[\s\S]*username TikTok/);
@@ -215,10 +218,29 @@ test('a website message with the TikTok username notifies the admin at once; .re
     await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'w' + (++n) }, message: { conversation: text } }] });
     await flush(); await flush();
   };
-  await say('60155555555@s.whatsapp.net', 'Hai Shelby+, saya nak guna bot. TikTok saya: @peminat_1');
+  await say('60155555555@s.whatsapp.net', 'Hai Shelby+ HD Bot, saya dah follow @plushdstudio dan nak guna bot. TikTok saya: @peminat_1');
   assert.equal(sent.length, 2);
   assert.match(sent[0].text, /Permintaan diterima\nTikTok: @peminat_1/);
   assert.equal(sent[1].jid, '60123456789@s.whatsapp.net');
   await say('60123456789@s.whatsapp.net', '.remove 60155555555');
   assert.match(sent.at(-1).text, /Permintaan …5555 ditolak/);
+});
+
+test('no access request in a chat the owner has written in from the phone', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members, requests });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  const friend = '60166666666@s.whatsapp.net';
+  const deliver = async (key, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key, message: { conversation: text } }] });
+    await flush(); await flush(); await flush();
+  };
+  await deliver({ remoteJid: friend, id: 'p1', fromMe: true }, 'rindu awak :)');
+  await deliver({ remoteJid: friend, id: 'p2' }, 'Bot tiktok apa tu? .menu');
+  await deliver({ remoteJid: friend, id: 'p3' }, '.menu');
+  assert.deepEqual(sent, [], 'personal chats never get bot replies');
 });
