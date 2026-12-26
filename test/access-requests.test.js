@@ -17,6 +17,7 @@ function fakeRedis() {
     if (verb === 'EXPIRE') return 1;
     if (['SADD', 'SREM'].includes(verb)) return 1;
     if (verb === 'SMEMBERS') return [];
+    if (verb === 'SISMEMBER') return 0;
     throw new Error('unexpected ' + verb);
   };
   return { hashes, counters, command };
@@ -27,6 +28,10 @@ test('parses TikTok usernames from website text, links and bare replies', () => 
   assert.equal(parseTikTok('https://www.tiktok.com/@abc.def?lang=ms'), 'abc.def');
   assert.equal(parseTikTok('@ab'), 'ab');
   assert.equal(parseTikTok('namadia'), null, 'bare words need { bare: true }');
+  const website = 'Hai Shelby+ HD Bot, saya dah follow @plushdstudio dan nak guna bot. TikTok saya: @abutaabu';
+  assert.equal(parseTikTok(website, { exclude: 'plushdstudio' }), 'abutaabu');
+  assert.equal(parseTikTok('follow @plushdstudio', { exclude: 'plushdstudio' }), null);
+  assert.equal(parseTikTok('TikTok: nama_dia'), 'nama_dia');
   assert.equal(parseTikTok('namadia', { bare: true }), 'namadia');
   for (const text of ['hai', 'okey', '.menu', 'menu', '12345', 'saya nak guna bot', 'email a@b.com', '']) {
     assert.equal(parseTikTok(text, { bare: true }), null, text);
@@ -51,4 +56,19 @@ test('requests are encrypted in Redis, expire after 7 days and are capped per da
   assert.equal(await requests.admit(2), true);
   assert.equal(await requests.admit(2), true);
   assert.equal(await requests.admit(2), false);
+});
+
+test('chats the owner wrote in are remembered as personal', async () => {
+  const sets = new Map();
+  const command = async ([verb, key, a]) => {
+    const set = sets.get(key) ?? new Set(); sets.set(key, set);
+    if (verb === 'SADD') { set.add(a); return 1; }
+    if (verb === 'SISMEMBER') return set.has(a) ? 1 : 0;
+    throw new Error('unexpected ' + verb);
+  };
+  const requests = createAccessRequests(env, command);
+  assert.equal(await requests.isPersonal('60111@s.whatsapp.net'), false);
+  await requests.markPersonal('60111@s.whatsapp.net');
+  assert.equal(await createAccessRequests(env, command).isPersonal('60111@s.whatsapp.net'), true, 'kept in Redis');
+  assert.doesNotMatch(JSON.stringify([...sets.values()].map(set => [...set])), /60111/);
 });
