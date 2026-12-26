@@ -253,11 +253,21 @@ export function createMessageHandler({
         + `\n\nTolak dengan ${p}remove <nombor>.`;
     }
     if (action === 'members') {
-      const list = await members.summary();
-      return list.length
-        ? `Ahli tambahan (${list.length}):\n${list.join('\n')}\n\n`
-          + `Buang ikut TikTok: ${p}remove @nama\nTetapkan TikTok ahli lama: ${p}allow 0123456789 @nama\n\nAdmin dalam BOT_ALLOWED_NUMBERS tidak disenaraikan.`
-        : `Tiada ahli tambahan. Guna ${p}allow 60123456789 untuk tambah.`;
+      const { tagged, plain } = await members.summary();
+      const total = tagged.length + plain.length;
+      if (!total) return `Tiada ahli lagi. Guna ${p}allow 0123456789 untuk tambah.`;
+      let n = 0;
+      const lines = [`👥 Ahli ${branding.name} HD Bot · ${total}`];
+      if (tagged.length) {
+        lines.push('', `🎵 Ada TikTok (${tagged.length})`);
+        for (const item of tagged) lines.push(`${++n}. @${item.tiktok} · ${item.labels.join(' / ')}`);
+      }
+      if (plain.length) {
+        lines.push('', `📵 Belum ada TikTok (${plain.length})`);
+        for (const label of plain) lines.push(`${++n}. ${label}`);
+      }
+      lines.push('', '━━━━━━━━━━', `✏️ Letak TikTok: ${p}allow 01xxxxxxxx @nama`, `🗑️ Buang: ${p}remove @nama  atau  ${p}remove 01xxxxxxxx`);
+      return lines.join('\n');
     }
     // ".allow 0123 @nama" tags the member with a TikTok username; ".remove @nama" removes by it.
     const tagMatch = /(?:^|\s)@([A-Za-z0-9_.]{2,24})(?=\s|$)/.exec(argument);
