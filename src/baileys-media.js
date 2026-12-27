@@ -5,6 +5,7 @@ import { createSenderFilter, parseAllowedNumbers } from './baileys-allowlist.js'
 import { createMemberStore, parseMemberEntry } from './member-store.js';
 import { createAccessRequests, parseTikTok } from './access-requests.js';
 import { createJobJournal } from './job-journal.js';
+import { createContactBook } from './contact-book.js';
 import { createCommandReceipts } from './baileys-command-receipts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -107,7 +108,9 @@ export function createMessageHandler({
   members = createMemberStore(),
   requests = createAccessRequests(),
   journal = createJobJournal(),
-  resumeDelayMs = 5_000
+  resumeDelayMs = 5_000,
+  contacts = createContactBook(),
+  broadcastDelay = () => 4_000 + Math.random() * 4_000
 }) {
   const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers), members);
   // The last sender the allow-list turned away, so an owner can admit them with ".allow last".
@@ -171,6 +174,7 @@ export function createMessageHandler({
       + `⚙️ Untuk video HDR iPhone, taip ${p}hdr auto.\n\nTaip ${p}menu untuk senarai arahan.\n\n${branding.tagline}`;
     try {
       await sock.sendMessage(target, { text });
+      void contacts?.touch(target).catch(() => {});
       log.info?.({ stage: 'member_welcome', outcome: 'sent' }, 'Member welcome message');
       return true;
     } catch {
@@ -444,6 +448,161 @@ export function createMessageHandler({
     await Promise.all(waits);
   }
 
+  // ---------------- Admin: .stats and .broadcast ----------------
+  const bootedAt = Date.now();
+  // Since this process started; .stats prefers the dashboard history when it is configured.
+  const counters = {
+    ok: 0, failed: 0, durationMs: 0, reasons: new Map(),
+    record(success, ms, reason) {
+      if (success) this.ok++; else this.failed++;
+      this.durationMs += Math.max(0, ms);
+      if (!success && reason) this.reasons.set(reason, (this.reasons.get(reason) ?? 0) + 1);
+    }
+  };
+  const failureLabels = {
+    input_limit: 'Fail terlalu besar', output_limit: 'Hasil terlalu besar', size_quality_limit: 'Hasil terlalu besar',
+    video_memory_budget: 'Memori tidak cukup', memory_pressure: 'Memori tidak cukup', memory_exhausted: 'Memori tidak cukup',
+    timeout: 'Tamat masa', unsupported_video: 'Format tidak disokong', unsupported_image: 'Format tidak disokong',
+    download: 'Gagal muat turun', upload: 'Gagal hantar', upload_size_rejected: 'Gagal hantar',
+    hdr_unsupported: 'HDR tidak dapat dikekalkan', hdr_metadata_changed: 'HDR tidak dapat dikekalkan',
+    reachout_restricted: 'WhatsApp hadkan akaun', duration_limit: 'Video terlalu panjang'
+  };
+  const myDay = ms => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
+  const span = ms => {
+    const minutes = Math.floor(ms / 60_000);
+    return minutes >= 1440 ? `${Math.floor(minutes / 1440)}h ${Math.floor(minutes % 1440 / 60)}j`
+      : minutes >= 60 ? `${Math.floor(minutes / 60)}j ${minutes % 60}m` : `${minutes}m`;
+  };
+  const seconds = ms => `${Math.round(ms / 1000)}s`;
+  const reasonLines = reasons => [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 4)
+    .map(([reason, count]) => `• ${failureLabels[reason] || 'Lain-lain'} ×${count}`);
+
+  async function statsReply() {
+    const lines = [`📊 Statistik ${branding.name} HD Bot`];
+    let history;
+    try { history = await telemetry?.read?.(); } catch { history = undefined; }
+    if (history?.jobs) {
+      const now = Date.now();
+      const today = myDay(now);
+      const summarize = jobs => ({ ok: jobs.filter(job => job.result === 'success').length,
+        failed: jobs.filter(job => job.result === 'failed').length,
+        averageMs: jobs.length ? jobs.reduce((sum, job) => sum + (job.durationMs || 0), 0) / jobs.length : 0 });
+      const todayJobs = history.jobs.filter(job => myDay(job.finishedAt) === today);
+      const weekJobs = history.jobs.filter(job => job.finishedAt >= now - 7 * 86_400_000);
+      const d = summarize(todayJobs);
+      const w = summarize(weekJobs);
+      const o = history.overview ?? {};
+      lines.push('', '📅 Hari ini', `✅ ${d.ok} berjaya · ❌ ${d.failed} gagal`);
+      if (todayJobs.length) lines.push(`⏱️ Purata ${seconds(d.averageMs)} setiap fail`);
+      lines.push('', `📆 7 hari: ✅ ${w.ok} · ❌ ${w.failed}`);
+      if (Number.isFinite(o.success)) lines.push(`🗓️ 30 hari: ✅ ${o.success} · ❌ ${o.failed ?? 0}`);
+      if (Number.isFinite(o.copy) || Number.isFinite(o.encode)) {
+        lines.push(`⚡ Salin terus ${o.copy ?? 0} · 🔁 Ditukar ${o.encode ?? 0} (30 hari)`);
+      }
+      if (Number.isFinite(o.activeToday)) lines.push(`👤 Pengguna aktif: hari ini ${o.activeToday} · 7 hari ${o.activeWeek ?? 0}`);
+      const reasons = new Map();
+      for (const job of weekJobs) if (job.result === 'failed') reasons.set(job.error, (reasons.get(job.error) ?? 0) + 1);
+      if (reasons.size) lines.push('', '❌ Punca gagal (7 hari)', ...reasonLines(reasons));
+    } else {
+      const total = counters.ok + counters.failed;
+      lines.push('', `📅 Sejak bot dihidupkan (${span(Date.now() - bootedAt)} lalu)`,
+        `✅ ${counters.ok} berjaya · ❌ ${counters.failed} gagal`);
+      if (total) lines.push(`⏱️ Purata ${seconds(counters.durationMs / total)} setiap fail`);
+      if (counters.reasons.size) lines.push('', '❌ Punca gagal', ...reasonLines(counters.reasons));
+    }
+    lines.push('', `⚙️ Sekarang: ${active.size} diproses · ${queue.length} menunggu`);
+    try {
+      const waiting = requests ? (await requests.list()).length : 0;
+      if (requests) lines.push(`⏳ Menunggu kelulusan: ${waiting}`);
+    } catch { /* optional */ }
+    try {
+      if (members) {
+        const { tagged, plain } = await members.summary();
+        lines.push(`👥 Ahli: ${tagged.length + plain.length}`);
+      }
+    } catch { /* optional */ }
+    lines.push(`🔄 Bot hidup sejak ${span(Date.now() - bootedAt)} lalu`);
+    return lines.join('\n');
+  }
+
+  const ownerCache = new Map();
+  async function ownerChat(sock, key, jid) {
+    if (!isAllowedSender) return false;
+    if (!ownerCache.has(jid)) ownerCache.set(jid, await isAllowedSender.isOwner(sock, key, jid).catch(() => false));
+    return ownerCache.get(jid);
+  }
+  function rememberMember(sock, key, jid) {
+    if (!contacts) return;
+    void Promise.resolve().then(async () => {
+      if (await ownerChat(sock, key, jid)) return;
+      await contacts.touch(jid);
+    }).catch(() => {});
+  }
+
+  // Members who have written to the bot in the last 60 days and are still allowed,
+  // one chat per person, admins excluded.
+  async function broadcastRecipients(sock) {
+    const people = new Map();
+    for (const { jid } of await contacts.list()) {
+      const key = { remoteJid: jid };
+      if (isAllowedSender && (!(await isAllowedSender(sock, key, jid)) || await ownerChat(sock, key, jid))) continue;
+      const who = isAllowedSender ? await isAllowedSender.resolve(sock, key, jid) : {};
+      const person = who.phone || who.lid || jid;
+      if (!people.has(person)) people.set(person, jid);
+    }
+    return [...people.values()].slice(0, 300);
+  }
+
+  let broadcastDraft;
+  let broadcasting;
+  async function broadcastReply(sock, key, jid, body) {
+    const p = branding.prefix;
+    if (!isAllowedSender) return 'Pengumuman perlukan BOT_ALLOWED_NUMBERS supaya hanya admin boleh menghantarnya.';
+    if (!(await isAllowedSender.isOwner(sock, key, jid))) return 'Arahan ini untuk admin sahaja.';
+    if (!contacts) return 'Pengumuman perlukan Redis (BAILEYS_AUTH_REDIS_URL, BAILEYS_AUTH_REDIS_TOKEN, BAILEYS_AUTH_ENCRYPTION_KEY).';
+    const word = body.trim().toLowerCase();
+    if (!body.trim()) {
+      return (broadcasting ? `📢 Sedang menghantar: ${broadcasting.sent + broadcasting.failed}/${broadcasting.total}.\n\n` : '')
+        + `Cara guna:\n${p}broadcast <mesej> untuk pratonton\n${p}broadcast ya untuk hantar\n${p}broadcast batal untuk batalkan`;
+    }
+    if (word === 'batal') {
+      if (broadcasting) { broadcasting.cancelled = true; return '🛑 Pengumuman dihentikan.'; }
+      if (broadcastDraft) { broadcastDraft = undefined; return '🗑️ Draf pengumuman dibuang.'; }
+      return 'Tiada pengumuman untuk dibatalkan.';
+    }
+    if (word === 'ya') {
+      if (broadcasting) return `📢 Pengumuman sedang dihantar (${broadcasting.sent + broadcasting.failed}/${broadcasting.total}).`;
+      if (!broadcastDraft || Date.now() - broadcastDraft.at > 10 * 60_000) return `Tiada draf. Taip ${p}broadcast <mesej> dahulu.`;
+      if (deliveryGuard?.blocked) return '⚠️ WhatsApp sedang menghadkan akaun bot. Pengumuman tidak dihantar.';
+      const { text } = broadcastDraft;
+      broadcastDraft = undefined;
+      const recipients = await broadcastRecipients(sock);
+      if (!recipients.length) return 'Tiada ahli untuk dihantar.';
+      const run = broadcasting = { total: recipients.length, sent: 0, failed: 0, cancelled: false };
+      log.info?.({ stage: 'broadcast', outcome: 'started', recipients: run.total }, 'Broadcast');
+      void (async () => {
+        // Let the confirmation reach the admin first.
+        await new Promise(resolve => setTimeout(resolve, broadcastDelay()));
+        for (const target of recipients) {
+          if (run.cancelled || stopping || deliveryGuard?.blocked) break;
+          try { await sock.sendMessage(target, { text }); run.sent++; } catch { run.failed++; }
+          if (run.sent + run.failed < run.total) await new Promise(resolve => setTimeout(resolve, broadcastDelay()));
+        }
+        broadcasting = undefined;
+        log.info?.({ stage: 'broadcast', outcome: run.cancelled ? 'cancelled' : 'finished', sent: run.sent, failed: run.failed }, 'Broadcast');
+        if (!stopping) await sendText(sock, jid, `${run.cancelled ? '🛑 Pengumuman dihentikan' : '✅ Pengumuman selesai'}: ${run.sent} dihantar`
+          + (run.failed ? `, ${run.failed} gagal` : '') + (run.sent + run.failed < run.total ? `, ${run.total - run.sent - run.failed} tidak dihantar` : '') + '.');
+      })();
+      const minutes = Math.max(1, Math.round(recipients.length * 6 / 60));
+      return `📢 Menghantar kepada ${recipients.length} ahli, satu demi satu (lebih kurang ${minutes} minit). Anda akan dimaklumkan bila siap.`;
+    }
+    if (body.trim().length > 2000) return 'Mesej terlalu panjang (maksimum 2000 aksara).';
+    const text = `📢 Pengumuman ${branding.name} HD Bot\n\n${body.trim()}`;
+    broadcastDraft = { text, at: Date.now() };
+    const count = (await broadcastRecipients(sock)).length;
+    return `👀 Pratonton (${count} ahli akan terima):\n\n${text}\n\n━━━━━━━━━━\nTaip ${p}broadcast ya untuk hantar, atau ${p}broadcast batal.`;
+  }
+
   function pump() {
     while (!stopping && active.size < workers && queue.length) {
       const job = queue.shift();
@@ -654,6 +813,7 @@ export function createMessageHandler({
       if (!signal.aborted) progress?.finish('completed');
       else progress?.close();
       log.info?.({ stage: 'total', elapsedMs: Date.now() - started, outcome: 'ok' }, 'Media job timing');
+      counters.record(true, Date.now() - started);
       try {
         if (accounts) await accounts.record(await accountAddress(sock, msg.key, jid), image ? 'image' : 'video');
       } catch {
@@ -670,6 +830,7 @@ export function createMessageHandler({
       lastFailure = { stage: failure.stage, reason: failure.reason, at: Date.now() };
       log.error({ ...failure, downloadedBytes: bytes, elapsedMs: Date.now() - started }, 'Media processing failed');
       log.info?.({ stage: 'total', elapsedMs: Date.now() - started, outcome: 'failed' }, 'Media job timing');
+      if (failure.reason !== 'shutdown') counters.record(false, Date.now() - started, failure.reason);
       if (!stopping) {
         if (progress) progress.finish('failed', replyFor(failure));
         else await sendText(sock, jid, `❌ ${replyFor(failure)}`);
@@ -755,6 +916,7 @@ export function createMessageHandler({
         seen.add(key);
         if (seen.size > 2048) seen.delete(seen.values().next().value);
       }
+      if (!retry) rememberMember(sock, messageKey, jid);
       const content = msg.message.ephemeralMessage?.message || msg.message;
       const payload = content.documentWithCaptionMessage?.message || content;
       const document = payload.documentMessage;
@@ -773,6 +935,10 @@ export function createMessageHandler({
             const memberCommand = [branding.prefix + 'allow', branding.prefix + 'remove', branding.prefix + 'members', branding.prefix + 'pending'].includes(action);
             if (memberCommand) {
               reply = await memberReply(sock, messageKey, jid, action.slice(branding.prefix.length), text.trim().split(/\s+/).slice(1).join(' '));
+            } else if (action === branding.prefix + 'stats') {
+              reply = isAllowedSender && !(await isAllowedSender.isOwner(sock, messageKey, jid)) ? 'Arahan ini untuk admin sahaja.' : await statsReply();
+            } else if (action === branding.prefix + 'broadcast') {
+              reply = await broadcastReply(sock, messageKey, jid, text.trim().slice(action.length));
             } else {
             const accountJid = [branding.prefix + 'status', branding.prefix + 'daftar', branding.prefix + 'hdr'].includes(action)
               ? await accountAddress(sock, messageKey, jid) : jid;
