@@ -340,3 +340,40 @@ test('.stats is for the admin and .broadcast reaches current members after a pre
   await say(owner, '.broadcast batal');
   assert.match(sent.at(-1).text, /Tiada pengumuman untuk dibatalkan/);
 });
+
+test('a removed member is told their access has ended, by number or by TikTok username', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const contacts = createContactBook(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789',
+    members, requests, contacts });
+  t.after(() => { handler.stop(); delete process.env.BOT_REMOVE_NOTICE; });
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'r' + (++n) }, message: { conversation: text } }] });
+    for (let i = 0; i < 6; i++) await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  await say(owner, '.allow 60173333333');
+  await say(owner, '.allow 60174444444 @peminat_3');
+  await say(owner, '.allow 60175555555');
+
+  await say(owner, '.remove 60173333333');
+  assert.equal(sent.at(-2).jid, '60173333333@s.whatsapp.net');
+  assert.match(sent.at(-2).text, /⛔ Akses anda telah ditamatkan[\s\S]*follow TikTok @plushdstudio[\s\S]*\.menu/);
+  assert.match(sent.at(-1).text, /…3333 dibuang\. Dia telah dimaklumkan\./);
+
+  await say(owner, '.remove @peminat_3');
+  assert.equal(sent.at(-2).jid, '60174444444@s.whatsapp.net');
+  assert.match(sent.at(-2).text, /Akses anda telah ditamatkan/);
+  assert.match(sent.at(-1).text, /@peminat_3 dibuang \(…4444\)\. Dia telah dimaklumkan\./);
+
+  process.env.BOT_REMOVE_NOTICE = '0';
+  const before = sent.length;
+  await say(owner, '.remove 60175555555');
+  assert.equal(sent.length, before + 1);
+  assert.match(sent.at(-1).text, /…5555 dibuang\.$/);
+});
