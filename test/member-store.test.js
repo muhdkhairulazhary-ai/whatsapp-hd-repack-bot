@@ -330,9 +330,9 @@ test('.stats is for the admin and .broadcast reaches current members after a pre
   assert.match(sent.at(-1).text, /Pratonton \(1 ahli akan terima\):\n\n📢 Pengumuman Shelby\+ HD Bot\n\nBot maintenance malam ni\.\nTerima kasih!/);
   const before = sent.length;
   await say(owner, '.broadcast ya');
-  for (let i = 0; i < 10; i++) await flush();
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0));
   const after = sent.slice(before);
-  assert.match(after[0].text, /Menghantar kepada 1 ahli/);
+  assert.ok(after.some(message => message.jid === owner && /Menghantar kepada 1 ahli/.test(message.text)));
   const announcements = after.filter(message => /^📢 Pengumuman/.test(message.text));
   assert.deepEqual(announcements.map(message => message.jid), [fan], 'only the current member, not the admin or a removed member');
   assert.match(after.at(-1).text, /✅ Pengumuman selesai: 1 dihantar\./);

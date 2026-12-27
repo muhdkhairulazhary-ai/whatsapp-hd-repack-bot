@@ -581,6 +581,8 @@ export function createMessageHandler({
       const run = broadcasting = { total: recipients.length, sent: 0, failed: 0, cancelled: false };
       log.info?.({ stage: 'broadcast', outcome: 'started', recipients: run.total }, 'Broadcast');
       void (async () => {
+        // Let the confirmation reach the admin first.
+        await new Promise(resolve => setTimeout(resolve, broadcastDelay()));
         for (const target of recipients) {
           if (run.cancelled || stopping || deliveryGuard?.blocked) break;
           try { await sock.sendMessage(target, { text }); run.sent++; } catch { run.failed++; }
