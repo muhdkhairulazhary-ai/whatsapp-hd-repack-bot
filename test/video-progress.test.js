@@ -204,7 +204,7 @@ test('queued videos keep separate edit keys; Smart Copy completes only after upl
   const queued = submit('2', second);
   await arrived;
   await time.advance(12_000);
-  assert.ok(seen.some(({ jid, content }) => jid === second && /Menunggu giliran/.test(content.text || '')));
+  assert.ok(seen.some(({ jid, content }) => jid === second && /Menunggu giliran…\n👥 Nombor 1 dalam barisan/.test(content.text || '')));
   assert.ok(seen.some(({ jid, content }) => jid === first && content.edit?.id === 'first' && /Menghantar/.test(content.text)));
   assert.ok(!seen.some(({ content }) => /100%/.test(content.text || '')));
   openUpload();
@@ -242,4 +242,27 @@ test('SIGTERM cleanup cancels active and queued progress timers', async t => {
   assert.equal(messages.length, 2);
   assert.ok(messages.every(content => !content.edit && !content.video));
   assert.equal(time.timers.size, 0);
+});
+
+test('a queued video shows its place in the queue and moves up', async () => {
+  const time = clock();
+  const sent = [];
+  const progress = createVideoProgress({
+    ...time.options, initialStage: 'queued', initialPosition: 3, title: 'Shelby+ HD Bot',
+    async send(content) { sent.push(content); return { key: ownKey }; },
+    onClose() {}, onFailedEdit: () => assert.fail('unexpected failure')
+  });
+  await flush();
+  assert.match(sent[0].text, /📁 Video diterima\n\n⏳ Menunggu giliran…\n👥 Nombor 3 dalam barisan/);
+  progress.queuePosition(3);
+  progress.queuePosition(2);
+  await time.advance(12_000);
+  assert.match(sent.at(-1).text, /Nombor 2 dalam barisan/);
+  progress.queuePosition(1);
+  progress.update('downloading');
+  progress.queuePosition(1);
+  await time.advance(12_000);
+  assert.doesNotMatch(sent.at(-1).text, /barisan/);
+  assert.match(sent.at(-1).text, /Memuat turun/);
+  progress.close();
 });

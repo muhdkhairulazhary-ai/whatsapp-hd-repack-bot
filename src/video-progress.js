@@ -45,7 +45,10 @@ function durationText(seconds) {
 
 function render(title, state, elapsed, retried) {
   const lines = [`🎬 ${title}`, '', stages[state.stage]];
-  if (state.stage === 'queued') lines.splice(1, 0, '📁 Video diterima');
+  if (state.stage === 'queued') {
+    lines.splice(1, 0, '📁 Video diterima');
+    if (state.position) lines.push(`👥 Nombor ${state.position} dalam barisan`);
+  }
   if (state.stage === 'processing' && retried) lines.push('Percubaan semula');
   if (state.percent !== undefined) {
     const bar = Math.floor(state.percent / 10);
@@ -64,12 +67,12 @@ function render(title, state, elapsed, retried) {
 }
 
 export function createVideoProgress({
-  send, title, initialStage, onClose, onFailedEdit, now = () => performance.now(),
+  send, title, initialStage, initialPosition, onClose, onFailedEdit, now = () => performance.now(),
   schedule = setTimeout, cancel = clearTimeout, intervalMs = 12_000
 }) {
   const started = now();
   let updatedAt = started;
-  let current = { stage: initialStage };
+  let current = { stage: initialStage, ...(initialPosition && { position: initialPosition }) };
   let lastSent = current;
   let timer;
   let key;
@@ -100,6 +103,7 @@ export function createVideoProgress({
       return;
     }
     const meaningful = current.stage !== lastSent.stage || current.attempt !== lastSent.attempt ||
+      current.position !== lastSent.position ||
       (current.percent !== undefined && (lastSent.percent === undefined || Math.abs(lastSent.percent - current.percent) >= 5)) ||
       (current.etaSeconds === undefined) !== (lastSent.etaSeconds === undefined);
     if (!meaningful) return;
@@ -140,6 +144,11 @@ export function createVideoProgress({
     update(stage, percent) {
       if (closed || terminal || paused) return;
       current = { stage, percent };
+      flush();
+    },
+    queuePosition(position) {
+      if (closed || terminal || paused || current.stage !== 'queued' || current.position === position) return;
+      current = { stage: 'queued', position };
       flush();
     },
     startAttempt({ videoMode, durationSeconds, attempt: number }) {
