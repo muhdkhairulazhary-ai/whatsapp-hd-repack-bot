@@ -321,6 +321,7 @@ export function createConnectionManager({ loadAuth, makeSocket, requestPairingCo
           lastConnectedAt = Date.now();
           report('already_linked', 'whatsapp_open');
           if (beforeOpen.length) dispatchMessages({ type: 'notify', messages: beforeOpen.splice(0) });
+          try { onMessages.onOpen?.(sock); } catch { /* resuming media jobs is best effort */ }
           if (typeof sock.ev.isBuffering === 'function') {
             startupTimer = schedule(checkStartupBuffer, STARTUP_BUFFER_MS);
           }

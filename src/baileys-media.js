@@ -4,6 +4,7 @@ import { sendProcessedMedia } from './baileys-send-media.js';
 import { createSenderFilter, parseAllowedNumbers } from './baileys-allowlist.js';
 import { createMemberStore, parseMemberEntry } from './member-store.js';
 import { createAccessRequests, parseTikTok } from './access-requests.js';
+import { createJobJournal } from './job-journal.js';
 import { createCommandReceipts } from './baileys-command-receipts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -104,7 +105,9 @@ export function createMessageHandler({
   allowedNumbers = process.env.BOT_ALLOWED_NUMBERS,
   splitSeconds = process.env.BOT_SPLIT_SECONDS,
   members = createMemberStore(),
-  requests = createAccessRequests()
+  requests = createAccessRequests(),
+  journal = createJobJournal(),
+  resumeDelayMs = 5_000
 }) {
   const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers), members);
   // The last sender the allow-list turned away, so an owner can admit them with ".allow last".
@@ -352,13 +355,106 @@ export function createMessageHandler({
     } catch { return undefined; }
   }
 
+  function mediaKind(payload) {
+    const document = payload.documentMessage;
+    const mime = document?.mimetype || '';
+    const filename = document?.fileName || '';
+    let kind = payload.imageMessage ? 'image' : payload.videoMessage ? 'video' : 'document';
+    if (document && (/^image\//i.test(mime) || /\.(jpe?g|png|hei[cf])$/i.test(filename))) kind = 'image';
+    if (document && (/^video\//i.test(mime) || /\.(mp4|mov)$/i.test(filename))) kind = 'video';
+    return kind;
+  }
+
+  // Tell everyone still waiting where they now stand.
+  function announcePositions() {
+    queue.forEach((job, index) => job.progress?.queuePosition?.(index + 1));
+  }
+
+  // Queues a media job and records it in the journal, so a restart can resume it.
+  // Resolves when the job has finished; undefined when it was not queued.
+  async function enqueue({ sock, jid, msg, media, kind, key, record }) {
+    if (active.size >= workers && queue.length >= queueCapacity) {
+      await sendText(sock, jid, '⏳ Barisan pemprosesan penuh. Sila hantar semula fail sebentar lagi.');
+      if (record) await journal?.remove(record.id).catch(() => {});
+      return undefined;
+    }
+    const waiting = active.size >= workers;
+    const position = waiting ? queue.length + 1 : undefined;
+    let progress;
+    if (kind === 'video' && !(Number(media.fileLength) > maxBytes) && progressMessages.size < progressCapacity) {
+      progress = createVideoProgress({
+        ...progressOptions,
+        title: `${branding.name} HD Bot`,
+        initialStage: waiting ? 'queued' : 'downloading',
+        initialPosition: position,
+        send: message => sock.sendMessage(jid, message),
+        onClose: () => progressMessages.delete(progress),
+        onFailedEdit: detail => {
+          if (!stopping) void sendText(sock, jid, `❌ ${detail}`);
+        }
+      });
+      progressMessages.add(progress);
+    }
+    if (key) accepted.add(key);
+    const entry = record ?? { id: key || `${jid}:${msg.key?.id ?? randomBytes(6).toString('hex')}`, jid,
+      msg: { key: msg.key, message: msg.message }, kind, at: Date.now(), resumes: 0 };
+    if (journal) await journal.save(entry.id, entry).catch(() => log.warn?.({ stage: 'journal', outcome: 'save_failed' }, 'Media job journal'));
+    const done = new Promise(resolve => queue.push({ sock, jid, msg, media, kind, key, done: resolve, progress,
+      journalId: journal && entry.id, observation: observe(jid, kind, media) }));
+    pump();
+    if (waiting && !progress) await sendText(sock, jid, `⏳ Fail anda dalam barisan pemprosesan (nombor ${position}).`);
+    return done;
+  }
+
+  // After a restart, pick up the jobs the previous process accepted but did not finish.
+  // A job resumed twice already (it may be what crashed the bot), or older than
+  // 30 minutes, is dropped with a message asking the member to send it again.
+  let resumed = false;
+  async function resume(sock) {
+    if (resumed || !journal) return;
+    resumed = true;
+    let records;
+    try { records = await journal.list(); } catch { return; }
+    if (!records.length) return;
+    log.info?.({ stage: 'resume', jobs: records.length }, 'Resuming interrupted media jobs');
+    const waits = [];
+    for (const record of records) {
+      if (stopping) break;
+      const content = record.msg.message?.ephemeralMessage?.message || record.msg.message || {};
+      const payload = content.documentWithCaptionMessage?.message || content;
+      const media = payload.videoMessage || payload.imageMessage || payload.documentMessage;
+      const stale = Date.now() - record.at > 30 * 60_000;
+      if (!media || stale || record.resumes >= 2) {
+        await journal.remove(record.id).catch(() => {});
+        log.info?.({ stage: 'resume', outcome: !media ? 'unreadable' : stale ? 'stale' : 'gave_up' }, 'Interrupted media job dropped');
+        if (media) await sendText(sock, record.jid, `🎬 ${branding.name} HD Bot\n\n⚠️ Video anda tidak sempat diproses kerana gangguan pada pelayan. Sila hantar semula.`);
+        continue;
+      }
+      const next = { ...record, resumes: record.resumes + 1 };
+      if (record.id) {
+        seen.add(record.id);
+        if (seen.size > 2048) seen.delete(seen.values().next().value);
+      }
+      await sendText(sock, record.jid, `🎬 ${branding.name} HD Bot\n\n🔄 Pelayan baru dimulakan semula. Video anda sedang diproses semula, tidak perlu hantar lagi.`);
+      const job = await enqueue({ sock, jid: record.jid, msg: record.msg, media, kind: record.kind || mediaKind(payload),
+        key: record.id, record: next });
+      if (job) waits.push(job);
+    }
+    log.info?.({ stage: 'resume', outcome: 'queued', jobs: waits.length }, 'Interrupted media jobs queued');
+    await Promise.all(waits);
+  }
+
   function pump() {
     while (!stopping && active.size < workers && queue.length) {
       const job = queue.shift();
       const controller = new AbortController();
       const task = processMedia(job, controller).catch(() => {
         log.error({ stage: 'processing', reason: 'unexpected_failure' }, 'Media processing failed');
-      }).finally(() => {
+      }).finally(async () => {
+        // A shutdown leaves the job in the journal for the next process to resume.
+        if (job.journalId && controller.signal.reason !== 'shutdown') {
+          await journal.remove(job.journalId).catch(() => {});
+        }
         active.delete(controller);
         accepted.delete(job.key);
         job.done();
@@ -366,6 +462,7 @@ export function createMessageHandler({
       });
       active.set(controller, task);
     }
+    announcePositions();
   }
 
   async function processMedia({ sock, jid, msg, media, kind, progress, observation }, controller) {
@@ -705,44 +802,26 @@ export function createMessageHandler({
         }
         continue;
       }
-      const mime = document?.mimetype || '';
-      const filename = document?.fileName || '';
-      let kind = payload.imageMessage ? 'image' : payload.videoMessage ? 'video' : 'document';
-      if (document && (/^image\//i.test(mime) || /\.(jpe?g|png|hei[cf])$/i.test(filename))) kind = 'image';
-      if (document && (/^video\//i.test(mime) || /\.(mp4|mov)$/i.test(filename))) kind = 'video';
-      if (document && kind === 'document' && mime && mime !== 'application/octet-stream') {
+      const kind = mediaKind(payload);
+      if (document && kind === 'document' && document.mimetype && document.mimetype !== 'application/octet-stream') {
         log.error({ stage: 'validation', reason: 'unsupported_document_type' }, 'Media processing failed');
         await sendText(sock, jid, '❌ Format fail tidak disokong. Hantar MP4, MOV, JPEG, PNG atau HEIC.');
         continue;
       }
-      if (active.size >= workers && queue.length >= queueCapacity) {
-        await sendText(sock, jid, '⏳ Barisan pemprosesan penuh. Sila hantar semula fail sebentar lagi.');
-        continue;
-      }
-      const waiting = active.size >= workers;
-      let progress;
-      if (kind === 'video' && !(Number(media.fileLength) > maxBytes) && progressMessages.size < progressCapacity) {
-        progress = createVideoProgress({
-          ...progressOptions,
-          title: `${branding.name} HD Bot`,
-          initialStage: waiting ? 'queued' : 'downloading',
-          send: message => sock.sendMessage(jid, message),
-          onClose: () => progressMessages.delete(progress),
-          onFailedEdit: detail => {
-            if (!stopping) void sendText(sock, jid, `❌ ${detail}`);
-          }
-        });
-        progressMessages.add(progress);
-      }
-      if (key) accepted.add(key);
-      jobs.push(new Promise(done => queue.push({ sock, jid, msg, media, kind, key, done, progress,
-        observation: observe(jid, kind, media) })));
-      pump();
-      if (waiting && !progress) await sendText(sock, jid, '⏳ Fail anda dalam barisan pemprosesan.');
+      const job = await enqueue({ sock, jid, msg, media, kind, key });
+      if (job) jobs.push(job);
     }
     await Promise.all(jobs);
   }
 
+  // Called by the connection manager each time WhatsApp opens; resumes once per process.
+  handleMessages.onOpen = sock => {
+    const timer = setTimeout(() => void resume(sock).catch(() => {
+      log.warn?.({ stage: 'resume', outcome: 'failed' }, 'Resuming interrupted media jobs failed');
+    }), resumeDelayMs);
+    timer.unref?.();
+  };
+  handleMessages.resume = resume;
   handleMessages.snapshot = () => ({ activeJobs: active.size, queuedJobs: queue.length, workers, queueCapacity, lastFailure });
   handleMessages.stop = async () => {
     stopping = true;
