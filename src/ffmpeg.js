@@ -290,7 +290,7 @@ function mediaMetrics({ duration, video, audio, bitRate }, bytes) {
   };
 }
 
-function verifyStatusVideo(input, output, preserveMatrix) {
+function verifyStatusVideo(input, output, preserveMatrix, audioEncoded = false) {
   const actual = mediaMetrics(output, 0);
   const expected = mediaMetrics(input, 0);
   const startOffset = source => Number(source.audio?.start_time) - Number(source.video.start_time);
@@ -305,6 +305,9 @@ function verifyStatusVideo(input, output, preserveMatrix) {
   const inputFps = fps(expected.fps);
   const outputFps = fps(actual.fps);
   const tolerance = Math.max(0.1, 1 / (inputFps || 25));
+  // Re-encoding audio changes encoder priming and padding; HE-AAC (SBR) sources from
+  // iPhone screen recordings and other apps can end ~0.1 s off after decoding to AAC-LC.
+  const audioTolerance = audioEncoded ? Math.max(tolerance, 0.35) : tolerance;
   const aspect = ({ video }) => video.sample_aspect_ratio === 'N/A' || !video.sample_aspect_ratio ? '1:1' : video.sample_aspect_ratio;
   const sideways = Math.abs((rotation(input.video) - rotation(output.video)) % 180) === 90;
   const expectedSar = sideways ? aspect(input).split(':').reverse().join(':') : aspect(input);
@@ -316,9 +319,19 @@ function verifyStatusVideo(input, output, preserveMatrix) {
       aspect(output) !== expectedSar ||
       (Number.isFinite(relativeOffset) && relativeOffset > tolerance) ||
       (Number.isFinite(durationError) && durationError > tolerance) ||
-      (Number.isFinite(audioDurationError) && audioDurationError > tolerance) ||
+      (Number.isFinite(audioDurationError) && audioDurationError > audioTolerance) ||
       (Number.isFinite(inputFps) && Number.isFinite(outputFps) && Math.abs(inputFps - outputFps) > inputFps * 0.02)) {
-    throw new VideoError('verification', 'output_invalid', 'MP4 output failed compatibility checks.');
+    // Numbers only, so the log says which check failed without describing the video's content.
+    const round = value => Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null;
+    throw new VideoError('verification', 'output_invalid', 'MP4 output failed compatibility checks.', {
+      check: {
+        brand: /^(isom|mp4)/.test(output.brand), videoCodec: copyableVideo(output.video), audioCodec: compatibleAudio(output.audio),
+        size: actual.width === expected.width + expected.width % 2 && actual.height === expected.height + expected.height % 2,
+        rotation: outputRotation === (preserveMatrix ? normalizeRotation(rotation(input.video)) : 0), aspect: aspect(output) === expectedSar,
+        offset: round(relativeOffset), videoDuration: round(durationError), audioDuration: round(audioDurationError),
+        fps: [round(inputFps), round(outputFps)], tolerance: round(tolerance), audioTolerance: round(audioTolerance)
+      }
+    });
   }
 }
 
@@ -525,7 +538,7 @@ export async function repackVideo(inputPath, outputPath, {
         }
         if (!output.size) throw new VideoError('verification', 'output_invalid', 'Empty output.');
         const metadata = await probeVideo(outputPath, true, signal, 'verification');
-        verifyStatusVideo(encoded, metadata, !fallback && standardRotation(input.video));
+        verifyStatusVideo(encoded, metadata, !fallback && standardRotation(input.video), audioMode === 'encode');
         return {
           videoMode, audioMode, hdrSource, ...(scaleTo && { downscaled: scaleTo }),
           input: mediaMetrics(input, inputBytes ?? (await stat(inputPath)).size),
