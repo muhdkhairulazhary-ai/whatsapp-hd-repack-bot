@@ -246,6 +246,29 @@ export function createMessageHandler({
     }
   }
 
+  // The chat to reach a member by: their LID when WhatsApp gave one, else their number.
+  function chatFor(entry, lid) {
+    const lidEntry = entry.startsWith('lid:') ? entry : lid;
+    return lidEntry ? `${lidEntry.slice(4)}@lid` : `${entry}@s.whatsapp.net`;
+  }
+
+  // Tell a removed member their access has ended. Off with BOT_REMOVE_NOTICE=0, and
+  // never while WhatsApp has restricted the account.
+  async function farewell(sock, target) {
+    if (/^(0|false|no|off)$/i.test(process.env.BOT_REMOVE_NOTICE ?? '') || deliveryGuard?.blocked) return false;
+    const handle = (process.env.BOT_TIKTOK_USERNAME?.trim() || 'plushdstudio').replace(/^@/, '');
+    const text = `🎬 ${branding.name} HD Bot\n\n⛔ Akses anda telah ditamatkan\nAnda tidak lagi boleh menggunakan ${branding.name} HD Bot.\n\n`
+      + `Untuk minta akses semula, pastikan anda follow TikTok @${handle} dan hantar ${branding.prefix}menu di sini.`;
+    try {
+      await sock.sendMessage(target, { text });
+      log.info?.({ stage: 'member_farewell', outcome: 'sent' }, 'Member removal notice');
+      return true;
+    } catch {
+      log.warn?.({ stage: 'member_farewell', outcome: 'failed' }, 'Member removal notice');
+      return false;
+    }
+  }
+
   async function memberReply(sock, key, jid, action, argument) {
     const p = branding.prefix;
     if (!isAllowedSender) return 'Senarai nombor tidak aktif, jadi semua orang boleh guna bot. Set BOT_ALLOWED_NUMBERS dahulu.';
@@ -282,7 +305,11 @@ export function createMessageHandler({
     if (tagMatch) argument = argument.replace(tagMatch[0], ' ').trim();
     if (action === 'remove' && tagged && !argument) {
       const gone = await members.removeByTikTok(tagged);
-      return gone.length ? `🗑️ @${tagged} dibuang (${gone.join(' / ')}).` : `Tiada ahli dengan TikTok @${tagged}.`;
+      if (!gone.length) return `Tiada ahli dengan TikTok @${tagged}.`;
+      const chats = contacts ? await contacts.findByTikTok(tagged).catch(() => []) : [];
+      let told = false;
+      for (const chat of chats) told = await farewell(sock, chat) || told;
+      return `🗑️ @${tagged} dibuang (${gone.join(' / ')}).${told ? ' Dia telah dimaklumkan.' : ''}`;
     }
     let entry;
     if (action === 'allow' && /^last$/i.test(argument)) {
@@ -315,10 +342,13 @@ export function createMessageHandler({
         if (lid) await members.setTikTok(lid, tiktok);
       }
       if (lastDenied?.entry === entry || (lid && lastDenied?.entry === lid)) lastDenied = undefined;
-      if (!added && !addedLid) return tagged ? `${shown} memang sudah ahli. TikTok ditetapkan: @${tagged}.` : `${shown} memang sudah ahli.`;
-      const lidEntry = entry.startsWith('lid:') ? entry : lid;
-      const welcomed = await welcome(sock, deniedJid
-        || (lidEntry ? `${lidEntry.slice(4)}@lid` : `${entry}@s.whatsapp.net`));
+      if (!added && !addedLid) {
+        if (tagged) void contacts?.tag(deniedJid || chatFor(entry, lid), tagged).catch(() => {});
+        return tagged ? `${shown} memang sudah ahli. TikTok ditetapkan: @${tagged}.` : `${shown} memang sudah ahli.`;
+      }
+      const target = deniedJid || chatFor(entry, lid);
+      if (tiktok) void contacts?.tag(target, tiktok).catch(() => {});
+      const welcomed = await welcome(sock, target);
       const note = welcomed ? ' Mesej alu-aluan telah dihantar kepadanya.' : '';
       const named = tiktok ? ` (@${tiktok})` : '';
       return lid || entry.startsWith('lid:') || deniedJid ? `✅ ${shown}${named} ditambah. Dia boleh guna bot sekarang.${note}`
@@ -328,7 +358,9 @@ export function createMessageHandler({
     const removedLid = lid ? await members.remove(lid) : false;
     const dropped = requests ? (await requests.remove(entry).catch(() => false)) || (lid ? await requests.remove(lid).catch(() => false) : false) : false;
     if (!removed && !removedLid && dropped) return `🗑️ Permintaan ${shown} ditolak.`;
-    return removed || removedLid ? `🗑️ ${shown} dibuang.` : `${shown} bukan ahli tambahan.`;
+    if (!removed && !removedLid) return `${shown} bukan ahli tambahan.`;
+    const told = await farewell(sock, chatFor(entry, lid));
+    return `🗑️ ${shown} dibuang.${told ? ' Dia telah dimaklumkan.' : ''}`;
   }
 
   async function accountAddress(sock, key, jid) {

@@ -38,7 +38,17 @@ export function createContactBook(env = process.env, command, now = Date.now) {
       if (last && now() - last < 60 * 60_000) return;
       touched.set(jid, now());
       if (touched.size > 4096) touched.delete(touched.keys().next().value);
-      await run(['HSET', HASH_KEY, field(jid), seal({ jid, at: now() })]);
+      const current = open(await run(['HGET', HASH_KEY, field(jid)]) ?? '') ?? {};
+      await run(['HSET', HASH_KEY, field(jid), seal({ ...current, jid, at: now() })]);
+    },
+    // Remembers which TikTok username belongs to a chat, so ".remove @nama" can tell them.
+    async tag(jid, tiktok) {
+      const current = open(await run(['HGET', HASH_KEY, field(jid)]) ?? '') ?? {};
+      await run(['HSET', HASH_KEY, field(jid), seal({ ...current, jid, tiktok, at: now() })]);
+      touched.set(jid, now());
+    },
+    async findByTikTok(tiktok) {
+      return (await this.list()).filter(contact => contact.tiktok === tiktok).map(contact => contact.jid);
     },
     async list() {
       const flat = await run(['HGETALL', HASH_KEY]) ?? [];
