@@ -4,6 +4,7 @@ import { createMemberStore, parseMemberEntry } from '../src/member-store.js';
 import { createSenderFilter, parseAllowedNumbers } from '../src/baileys-allowlist.js';
 import { createMessageHandler } from '../src/baileys-media.js';
 import { createAccessRequests } from '../src/access-requests.js';
+import { createContactBook } from '../src/contact-book.js';
 
 const env = { BAILEYS_AUTH_REDIS_URL: 'https://redis.example.test', BAILEYS_AUTH_REDIS_TOKEN: 'fixture',
   BAILEYS_AUTH_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64') };
@@ -289,4 +290,53 @@ test('members show their TikTok username and can be removed by it', async t => {
   assert.match(sent.at(-1).text, /Tiada ahli dengan TikTok @tiada/);
   await say(owner, '.members');
   assert.doesNotMatch(sent.at(-1).text, /peminat_2|7777/);
+});
+
+test('.stats is for the admin and .broadcast reaches current members after a preview', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const contacts = createContactBook(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789',
+    members, requests, contacts, broadcastDelay: () => 0 });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'b' + (++n) }, message: { conversation: text } }] });
+    for (let i = 0; i < 6; i++) await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  const fan = '60171111111@s.whatsapp.net';
+  const gone = '60172222222@s.whatsapp.net';
+  await say(owner, '.allow 60171111111');
+  await say(owner, '.allow 60172222222');
+  await say(fan, '.menu');
+  await say(gone, '.menu');
+  await say(owner, '.menu');
+  await say(owner, '.remove 60172222222');
+
+  await say(fan, '.stats');
+  assert.match(sent.at(-1).text, /admin sahaja/);
+  await say(owner, '.stats');
+  assert.match(sent.at(-1).text, /^📊 Statistik Shelby\+ HD Bot\n\n📅 Sejak bot dihidupkan[\s\S]*✅ 0 berjaya · ❌ 0 gagal[\s\S]*⚙️ Sekarang: 0 diproses · 0 menunggu\n⏳ Menunggu kelulusan: 0\n👥 Ahli: 1/);
+
+  await say(fan, '.broadcast hai semua');
+  assert.match(sent.at(-1).text, /admin sahaja/);
+  await say(owner, '.broadcast ya');
+  assert.match(sent.at(-1).text, /Tiada draf/);
+  await say(owner, '.broadcast Bot maintenance malam ni.\nTerima kasih!');
+  assert.match(sent.at(-1).text, /Pratonton \(1 ahli akan terima\):\n\n📢 Pengumuman Shelby\+ HD Bot\n\nBot maintenance malam ni\.\nTerima kasih!/);
+  const before = sent.length;
+  await say(owner, '.broadcast ya');
+  for (let i = 0; i < 10; i++) await flush();
+  const after = sent.slice(before);
+  assert.match(after[0].text, /Menghantar kepada 1 ahli/);
+  const announcements = after.filter(message => /^📢 Pengumuman/.test(message.text));
+  assert.deepEqual(announcements.map(message => message.jid), [fan], 'only the current member, not the admin or a removed member');
+  assert.match(after.at(-1).text, /✅ Pengumuman selesai: 1 dihantar\./);
+  assert.equal(after.at(-1).jid, owner);
+  await say(owner, '.broadcast batal');
+  assert.match(sent.at(-1).text, /Tiada pengumuman untuk dibatalkan/);
 });
