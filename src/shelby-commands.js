@@ -43,19 +43,23 @@ export async function commandReply(text, jid, accounts, brand = branding) {
       : 'HDR Preserve dimatikan. Mod HD biasa digunakan dan video HDR mungkin kehilangan HDR.';
   }
   if (action === 'ping') return '🏓 Pong!';
+  const howTo = `📌 *CARA GUNA (3 langkah)*\n1️⃣ Tekan ➕ › *Document* › *Choose Photo or Video*\n`
+    + '2️⃣ Pilih video dan tekan *Send*\n3️⃣ Tunggu bot hantar balik, kemudian *forward ke Status*';
+  const gallery = '⚠️ Jangan hantar dari Gallery/Photos. WhatsApp akan kecilkan kualiti video sebelum sampai ke bot.';
+  const supports = '✅ Video MP4/MOV sehingga 4K 120fps, maksimum 150MB dan 60 saat\n✅ Gambar JPEG, PNG, HEIC juga boleh';
   if (action === 'menu') return [
-    title('MAIN MENU'), tagline,
-    '🎬 *HD VIDEO*\nHantar video MP4 atau MOV untuk diproses dalam kualiti tinggi.\nSokong sehingga 4K 120fps, maksimum 150MB.',
-    '🖼️ *HD IMAGE*\nHantar gambar JPEG, PNG atau HEIC untuk diproses tanpa mengecilkan resolusi secara tidak perlu.',
-    `👤 *ACCOUNT*\n${commands}`,
-    '💎 Pelan: Unlimited Free\n⚡ Tiada kredit diperlukan.',
-    `${name} — ${tagline}`
+    `🎬 *${name.toUpperCase()} HD BOT*\nStatus WhatsApp jelas, tak kabur.`,
+    howTo, gallery, supports,
+    `⚙️ *ARAHAN*\n${prefix}hdr auto — Untuk video HDR iPhone (disyorkan)\n${prefix}status — Semak akaun anda\n${prefix}help — Bantuan`,
+    tagline
   ].join('\n\n');
   if (action === 'help') return [
-    title('BANTUAN'), fullName,
-    'Hantar video MP4 atau MOV sehingga 150 MB dan 60 saat. Untuk gambar, hantar JPEG, PNG atau HEIC. Hantar sebagai dokumen untuk mengekalkan fail sumber.',
-    'Media dipulangkan tanpa kapsyen. WhatsApp mungkin memampatkan semula media apabila anda menyiarkannya ke Status.',
-    commands, tagline
+    `❓ *${name.toUpperCase()} | BANTUAN*`,
+    howTo, gallery, supports,
+    `🔁 *KENAPA HDR AUTO?*\nVideo iPhone selalunya HDR. Dengan ${prefix}hdr auto, video HDR disalin terus tanpa ditukar (laju dan kekal 4K), video biasa diproses seperti biasa.`,
+    `ℹ️ Media dipulangkan tanpa kapsyen. WhatsApp mungkin memampatkan sedikit apabila disiarkan ke Status.`,
+    `⚙️ *SEMUA ARAHAN*\n${commands}`,
+    tagline
   ].join('\n\n');
   if (action === 'daftar' && command.startsWith(prefix)) {
     const displayName = cleanName(argument);

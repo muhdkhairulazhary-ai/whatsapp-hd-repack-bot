@@ -255,7 +255,7 @@ test('restart waits for the old lease, then delivers commands across Baileys sta
   await until(() => replies.length === 1);
   fire(30_000);
   await until(() => replies.length === 2);
-  assert.ok(replies.every(({ message }) => /MAIN MENU/.test(message.text)));
+  assert.ok(replies.every(({ message }) => /CARA GUNA/.test(message.text)));
   assert.ok(entries.some(fields => fields.reason === 'auth_lease_acquired'));
   assert.ok(entries.some(fields => fields.reason === 'whatsapp_open'));
   assert.ok(entries.some(fields => fields.reason === 'startup_event_buffer_flushed'));
