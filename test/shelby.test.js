@@ -46,10 +46,10 @@ test('registration is free, sanitized, idempotent and persistent with actual acc
   assert.match(status, /Video diproses: 35/);
   assert.match(status, /Gambar diproses: 2/);
   assert.match(status, /Unlimited Free/);
-  assert.match(await commandReply('.menu', jid, reopened), /SHELBY\+ \| MAIN MENU[\s\S]*HD VIDEO[\s\S]*HD IMAGE/);
-  assert.match(await commandReply('.help', jid, reopened), /150 MB dan 60 saat[\s\S]*tanpa kapsyen/);
+  assert.match(await commandReply('.menu', jid, reopened), /SHELBY\+ HD BOT[\s\S]*CARA GUNA[\s\S]*Document[\s\S]*Gallery[\s\S]*\.hdr auto/);
+  assert.match(await commandReply('.help', jid, reopened), /BANTUAN[\s\S]*200MB dan 60 saat[\s\S]*tanpa kapsyen[\s\S]*\.daftar Nama/);
   const custom = { name: 'Uji', fullName: 'Uji HD', tagline: 'Tagline ujian', prefix: '!' };
-  assert.match(await commandReply('!menu', jid, reopened, custom), /UJI \| MAIN MENU[\s\S]*!daftar/);
+  assert.match(await commandReply('!menu', jid, reopened, custom), /UJI HD BOT[\s\S]*!hdr auto/);
   const [file] = await readdir(directory);
   assert.equal((await stat(path.join(directory, file))).mode & 0o777, 0o600);
   assert.doesNotMatch(await readFile(path.join(directory, file), 'utf8'), /1234567890|credit/i);

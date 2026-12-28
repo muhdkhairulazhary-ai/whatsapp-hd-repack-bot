@@ -107,7 +107,7 @@ test('owner adds a member with .allow, .allow last and removes with .remove', as
   assert.match(welcome.text, /Akses anda telah diaktifkan/);
   await say(friend, '.menu');
   assert.equal(sent.at(-1).jid, friend);
-  assert.match(sent.at(-1).text, /MAIN MENU/);
+  assert.match(sent.at(-1).text, /CARA GUNA/);
   await say(friend, '.allow 60188888888');
   assert.match(sent.at(-1).text, /admin sahaja/);
 
@@ -141,7 +141,7 @@ test('.allow with a phone number also stores the LID WhatsApp reports for it', a
   assert.match(sent.at(-2).text, /Akses anda telah diaktifkan/);
   await say('95722607251683@lid', '.menu');
   assert.equal(sent.at(-1).jid, '95722607251683@lid');
-  assert.match(sent.at(-1).text, /MAIN MENU/);
+  assert.match(sent.at(-1).text, /CARA GUNA/);
   await say('60123456789@s.whatsapp.net', '.remove 01160655206');
   const before = sent.length;
   await say('95722607251683@lid', '.menu');
@@ -214,7 +214,7 @@ test('a stranger is asked for their TikTok once, the admin is notified, and .all
   await say(owner, '.pending');
   assert.match(sent.at(-1).text, /Tiada permintaan/);
   await say(stranger, '.menu');
-  assert.match(sent.at(-1).text, /MAIN MENU/);
+  assert.match(sent.at(-1).text, /CARA GUNA/);
 });
 
 test('a website message with the TikTok username notifies the admin at once; .remove rejects it', async t => {
@@ -401,7 +401,7 @@ test('.allow with a bare LID (no "lid:") approves the LID request instead of a f
   assert.match(sent.at(-2).text, /Akses anda telah diaktifkan/);
   assert.match(sent.at(-1).text, /LID …7099 \(@rin_10555\) ditambah\. Dia boleh guna bot sekarang/);
   await say(fan, '.menu');
-  assert.match(sent.at(-1).text, /MAIN MENU/);
+  assert.match(sent.at(-1).text, /CARA GUNA/);
   await say(owner, '.members');
   assert.match(sent.at(-1).text, /@rin_10555 · ID …7099/);
   assert.doesNotMatch(sent.at(-1).text, /Belum ada TikTok/, 'the fake phone entry is gone');

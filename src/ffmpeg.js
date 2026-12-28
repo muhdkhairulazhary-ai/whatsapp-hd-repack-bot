@@ -392,9 +392,9 @@ async function remuxHdr(inputPath, outputPath, input, { signal, convert, onVideo
   onVideoStage?.({ stage: 'validating' });
   return timeStage('verification', onStage, async () => {
     const output = await stat(outputPath);
-    if (output.size > (maxOutputBytes ?? 150_000_000)) {
+    if (output.size > (maxOutputBytes ?? 200_000_000)) {
       throw new VideoError('verification', 'output_limit', 'HDR output exceeds the upload size limit.',
-        { outputBytes: output.size, limitBytes: maxOutputBytes ?? 150_000_000 });
+        { outputBytes: output.size, limitBytes: maxOutputBytes ?? 200_000_000 });
     }
     const actual = await probeVideo(outputPath, true, signal, 'verification', true);
     const fields = ['codec_name', 'codec_tag_string', 'profile', 'pix_fmt', 'width', 'height', 'avg_frame_rate',
