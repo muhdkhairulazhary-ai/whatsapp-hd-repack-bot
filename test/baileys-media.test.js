@@ -118,7 +118,7 @@ test('200 MB boundary is enforced in metadata and during download', async t => {
       signal = options.options.signal;
       const chunk = Buffer.alloc(1_000_000);
       return Readable.from((function* () {
-        for (let i = 0; i < 150; i++) yield chunk;
+        for (let i = 0; i < MAX_STATUS_INPUT_BYTES / chunk.length; i++) yield chunk;
         if (msg.key.id === 'stream-over') yield Buffer.from([0]);
       })());
     }
