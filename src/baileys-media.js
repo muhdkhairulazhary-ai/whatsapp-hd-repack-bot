@@ -197,7 +197,7 @@ export function createMessageHandler({
   }
   async function notifyOwners(sock, entry, tiktok) {
     const text = `🆕 Permintaan akses\n${shownEntry(entry)}\nTikTok: @${tiktok}\nhttps://www.tiktok.com/@${tiktok}\n\n`
-      + `Semak dia follow @${tiktokHandle}, kemudian taip:\n${branding.prefix}allow ${entry}`;
+      + `Semak dia follow @${tiktokHandle}, kemudian salin dan hantar:\n${branding.prefix}allow ${entry}`;
     for (const owner of ownerJids()) await sendText(sock, owner, text);
   }
   // Only text clearly meant for the bot starts a request: a bot command, or text naming
@@ -319,6 +319,20 @@ export function createMessageHandler({
       entry = lastDenied.entry;
     } else {
       entry = parseMemberEntry(argument);
+      // A bare LID typed without "lid:" (as copied from the request notice) would be
+      // stored as a phone number that never matches. Treat it as a LID when a request
+      // or recent message came from that LID, or when it is too long for a phone number
+      // here (LIDs are 14-15 digits; Malaysian numbers with 60 are 11-12).
+      const digits = String(argument).replace(/\D/g, '');
+      if (entry && !entry.startsWith('lid:') && /^[1-9]\d{5,19}$/.test(digits) && digits === entry) {
+        const asLid = `lid:${digits}`;
+        const known = lastDenied?.entry === asLid || (requests && await requests.get(asLid).catch(() => undefined));
+        if (known || digits.length >= 14) {
+          entry = asLid;
+          // Clear a phone-number entry an earlier ".allow <LID>" may have stored by mistake.
+          await members.remove(digits).catch(() => false);
+        }
+      }
     }
     if (!entry) return `Gunakan ${p}${action} 60123456789, ${p}${action} lid:123456789012345` + (action === 'allow' ? ` atau ${p}allow last.` : '.');
     const shown = entry.startsWith('lid:') ? `LID …${entry.slice(-4)}` : `…${entry.slice(-4)}`;

@@ -377,3 +377,35 @@ test('a removed member is told their access has ended, by number or by TikTok us
   assert.equal(sent.length, before + 1);
   assert.match(sent.at(-1).text, /…5555 dibuang\.$/);
 });
+
+test('.allow with a bare LID (no "lid:") approves the LID request instead of a fake phone number', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const requests = createAccessRequests(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789', members, requests });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'l' + (++n) }, message: { conversation: text } }] });
+    for (let i = 0; i < 6; i++) await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  const fan = '143839058727099@lid';
+  await members.add('143839058727099'); // what the old code stored for ".allow 143839058727099"
+  await say(fan, 'Hai Shelby+ HD Bot, saya dah follow @plushdstudio dan nak guna bot. TikTok saya: @rin_10555');
+  assert.match(sent.at(-1).text, /salin dan hantar:\n\.allow lid:143839058727099/);
+  await say(owner, '.allow 143839058727099 @rin_10555');
+  assert.equal(sent.at(-2).jid, fan);
+  assert.match(sent.at(-2).text, /Akses anda telah diaktifkan/);
+  assert.match(sent.at(-1).text, /LID …7099 \(@rin_10555\) ditambah\. Dia boleh guna bot sekarang/);
+  await say(fan, '.menu');
+  assert.match(sent.at(-1).text, /MAIN MENU/);
+  await say(owner, '.members');
+  assert.match(sent.at(-1).text, /@rin_10555 · ID …7099/);
+  assert.doesNotMatch(sent.at(-1).text, /Belum ada TikTok/, 'the fake phone entry is gone');
+  // A real Malaysian number is still a phone number.
+  await say(owner, '.allow 60123450000');
+  assert.match(sent.at(-1).text, /…0000 ditambah/);
+});
