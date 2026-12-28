@@ -47,7 +47,7 @@ test('registration is free, sanitized, idempotent and persistent with actual acc
   assert.match(status, /Gambar diproses: 2/);
   assert.match(status, /Unlimited Free/);
   assert.match(await commandReply('.menu', jid, reopened), /SHELBY\+ HD BOT[\s\S]*CARA GUNA[\s\S]*Document[\s\S]*Gallery[\s\S]*\.hdr auto/);
-  assert.match(await commandReply('.help', jid, reopened), /BANTUAN[\s\S]*150MB dan 60 saat[\s\S]*tanpa kapsyen[\s\S]*\.daftar Nama/);
+  assert.match(await commandReply('.help', jid, reopened), /BANTUAN[\s\S]*200MB dan 60 saat[\s\S]*tanpa kapsyen[\s\S]*\.daftar Nama/);
   const custom = { name: 'Uji', fullName: 'Uji HD', tagline: 'Tagline ujian', prefix: '!' };
   assert.match(await commandReply('!menu', jid, reopened, custom), /UJI HD BOT[\s\S]*!hdr auto/);
   const [file] = await readdir(directory);

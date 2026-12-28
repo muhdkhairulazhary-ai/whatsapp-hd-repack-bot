@@ -103,7 +103,7 @@ test('constrained media admission rejects memory pressure before download and re
   assert.equal(downloads, 2);
 });
 
-test('150 MB boundary is enforced in metadata and during download', async t => {
+test('200 MB boundary is enforced in metadata and during download', async t => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'wa-limit-test-'));
   t.after(() => rm(tempRoot, { recursive: true, force: true }));
   const errors = [];
@@ -127,7 +127,7 @@ test('150 MB boundary is enforced in metadata and during download', async t => {
   await handler(sock, videoEvent('declared-over', { fileLength: MAX_STATUS_INPUT_BYTES + 1 }));
   assert.equal(downloads, 0);
   assert.equal(errors.at(-1).reason, 'input_limit');
-  assert.match(sent.at(-1).text, /150 MB/);
+  assert.match(sent.at(-1).text, /200 MB/);
   await handler(sock, videoEvent('at-limit', { fileLength: MAX_STATUS_INPUT_BYTES }));
   assert.equal(downloads, 1);
   assert.equal(errors.at(-1).reason, 'unsupported_video');

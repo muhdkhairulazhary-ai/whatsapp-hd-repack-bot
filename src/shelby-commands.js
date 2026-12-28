@@ -46,7 +46,7 @@ export async function commandReply(text, jid, accounts, brand = branding) {
   const howTo = `📌 *CARA GUNA (3 langkah)*\n1️⃣ Tekan ➕ › *Document* › *Choose Photo or Video*\n`
     + '2️⃣ Pilih video dan tekan *Send*\n3️⃣ Tunggu bot hantar balik, kemudian *forward ke Status*';
   const gallery = '⚠️ Jangan hantar dari Gallery/Photos. WhatsApp akan kecilkan kualiti video sebelum sampai ke bot.';
-  const supports = '✅ Video MP4/MOV sehingga 4K 120fps, maksimum 150MB dan 60 saat\n✅ Gambar JPEG, PNG, HEIC juga boleh';
+  const supports = '✅ Video MP4/MOV sehingga 4K 120fps, maksimum 200MB dan 60 saat\n✅ Gambar JPEG, PNG, HEIC juga boleh';
   if (action === 'menu') return [
     `🎬 *${name.toUpperCase()} HD BOT*\nStatus WhatsApp jelas, tak kabur.`,
     howTo, gallery, supports,

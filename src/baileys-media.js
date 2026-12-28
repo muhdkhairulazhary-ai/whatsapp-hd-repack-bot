@@ -20,7 +20,7 @@ import { createEncodingProgress, createVideoProgress } from './video-progress.js
 import { repackVideo, VideoError } from './ffmpeg.js';
 import { parseSplitSeconds, splitVideo } from './video-split.js';
 
-export const MAX_STATUS_INPUT_BYTES = 150_000_000;
+export const MAX_STATUS_INPUT_BYTES = 200_000_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
 
 const unavailable = 'Perkhidmatan tidak tersedia buat sementara waktu. Sila cuba lagi.';
@@ -117,10 +117,10 @@ export function createMessageHandler({
   let lastDenied;
   const splitSegmentSeconds = parseSplitSeconds(splitSeconds);
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > MAX_STATUS_INPUT_BYTES) {
-    throw new Error('BAILEYS_MAX_INPUT_BYTES must be an integer between 1 and 150000000.');
+    throw new Error(`BAILEYS_MAX_INPUT_BYTES must be an integer between 1 and ${MAX_STATUS_INPUT_BYTES}.`);
   }
   if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0 || maxOutputBytes > MAX_STATUS_INPUT_BYTES) {
-    throw new Error('BAILEYS_MAX_OUTPUT_BYTES must be an integer between 1 and 150000000.');
+    throw new Error(`BAILEYS_MAX_OUTPUT_BYTES must be an integer between 1 and ${MAX_STATUS_INPUT_BYTES}.`);
   }
   for (const [name, value, min, max] of [
     ['BOT_MEDIA_CONCURRENCY', concurrency, 1, 4],
