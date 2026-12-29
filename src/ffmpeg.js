@@ -290,7 +290,7 @@ function mediaMetrics({ duration, video, audio, bitRate }, bytes) {
   };
 }
 
-function verifyStatusVideo(input, output, preserveMatrix, audioEncoded = false) {
+export function verifyStatusVideo(input, output, preserveMatrix, audioEncoded = false) {
   const actual = mediaMetrics(output, 0);
   const expected = mediaMetrics(input, 0);
   const startOffset = source => Number(source.audio?.start_time) - Number(source.video.start_time);
@@ -308,6 +308,13 @@ function verifyStatusVideo(input, output, preserveMatrix, audioEncoded = false) 
   // Re-encoding audio changes encoder priming and padding; HE-AAC (SBR) sources from
   // iPhone screen recordings and other apps can end ~0.1 s off after decoding to AAC-LC.
   const audioTolerance = audioEncoded ? Math.max(tolerance, 0.35) : tolerance;
+  // Older ffmpeg (5.1 on Render) drops the HE-AAC decoder delay at the start: the
+  // re-encoded audio then begins up to ~0.15 s later but keeps its timestamps and ends
+  // where the source ends, so sync is intact. Allow that start gap only when the audio
+  // still ends in the same place; a genuine shift moves the end too.
+  const audioEnd = source => Number(source.audio?.start_time) + Number(source.audio?.duration) - Number(source.video.start_time);
+  const endError = Math.abs(audioEnd(input) - audioEnd(output));
+  const offsetTolerance = audioEncoded && Number.isFinite(endError) && endError <= tolerance ? audioTolerance : tolerance;
   const aspect = ({ video }) => video.sample_aspect_ratio === 'N/A' || !video.sample_aspect_ratio ? '1:1' : video.sample_aspect_ratio;
   const sideways = Math.abs((rotation(input.video) - rotation(output.video)) % 180) === 90;
   const expectedSar = sideways ? aspect(input).split(':').reverse().join(':') : aspect(input);
@@ -317,7 +324,7 @@ function verifyStatusVideo(input, output, preserveMatrix, audioEncoded = false) 
       actual.width !== expected.width + expected.width % 2 || actual.height !== expected.height + expected.height % 2 ||
       outputRotation !== (preserveMatrix ? normalizeRotation(rotation(input.video)) : 0) ||
       aspect(output) !== expectedSar ||
-      (Number.isFinite(relativeOffset) && relativeOffset > tolerance) ||
+      (Number.isFinite(relativeOffset) && relativeOffset > offsetTolerance) ||
       (Number.isFinite(durationError) && durationError > tolerance) ||
       (Number.isFinite(audioDurationError) && audioDurationError > audioTolerance) ||
       (Number.isFinite(inputFps) && Number.isFinite(outputFps) && Math.abs(inputFps - outputFps) > inputFps * 0.02)) {
@@ -328,7 +335,7 @@ function verifyStatusVideo(input, output, preserveMatrix, audioEncoded = false) 
         brand: /^(isom|mp4)/.test(output.brand), videoCodec: copyableVideo(output.video), audioCodec: compatibleAudio(output.audio),
         size: actual.width === expected.width + expected.width % 2 && actual.height === expected.height + expected.height % 2,
         rotation: outputRotation === (preserveMatrix ? normalizeRotation(rotation(input.video)) : 0), aspect: aspect(output) === expectedSar,
-        offset: round(relativeOffset), videoDuration: round(durationError), audioDuration: round(audioDurationError),
+        offset: round(relativeOffset), audioEnd: round(endError), videoDuration: round(durationError), audioDuration: round(audioDurationError),
         fps: [round(inputFps), round(outputFps)], tolerance: round(tolerance), audioTolerance: round(audioTolerance)
       }
     });

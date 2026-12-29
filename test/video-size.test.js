@@ -122,3 +122,17 @@ test('standardRotation accepts the translation iPhone stores with a portrait rot
   assert.equal(standardRotation(matrix([[0, 65536, 5], [-65536, 0, 0], [0, 0, 1073741824]])), false);
   assert.equal(standardRotation(matrix([[32768, 0, 0], [0, 65536, 0], [0, 0, 1073741824]])), false);
 });
+
+test('re-encoded HE-AAC audio that starts late but ends in place passes; a real shift does not', async () => {
+  const { verifyStatusVideo } = await import('../src/ffmpeg.js');
+  const video = { codec_name: 'h264', profile: 'High', pix_fmt: 'yuv420p', width: 576, height: 576, avg_frame_rate: '30/1',
+    r_frame_rate: '30/1', start_time: '0', duration: '45.8', sample_aspect_ratio: '1:1', codec_tag_string: 'avc1' };
+  const audio = (start, duration, profile = 'LC') => ({ codec_name: 'aac', profile, channels: 2, sample_rate: '44100', start_time: String(start), duration: String(duration) });
+  const media = a => ({ brand: 'isom', duration: 45.8, video: { ...video }, audio: a });
+  const input = media(audio(0, 45.766, 'HE-AACv2'));
+  // Render's ffmpeg 5.1: audio starts 0.137 s later, ends at the same time.
+  assert.doesNotThrow(() => verifyStatusVideo(input, media(audio(0.137, 45.629)), false, true));
+  // Same gap with audio copied, or with the end moved as well, is still rejected.
+  assert.throws(() => verifyStatusVideo(input, media(audio(0.137, 45.629)), false, false), /compatibility/);
+  assert.throws(() => verifyStatusVideo(input, media(audio(0.137, 45.766)), false, true), /compatibility/);
+});
