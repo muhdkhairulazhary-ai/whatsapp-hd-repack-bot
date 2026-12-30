@@ -409,3 +409,37 @@ test('.allow with a bare LID (no "lid:") approves the LID request instead of a f
   await say(owner, '.allow 60123450000');
   assert.match(sent.at(-1).text, /…0000 ditambah/);
 });
+
+test('.broadcast sent as a WhatsApp poll goes to members as the same poll', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const contacts = createContactBook(env, command);
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789',
+    members, contacts, requests: createAccessRequests(env, command), broadcastDelay: () => 0 });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, ...message }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const deliver = async (from, message) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'v' + (++n) }, message }] });
+    for (let i = 0; i < 6; i++) await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  const fan = '60176666666@s.whatsapp.net';
+  await deliver(owner, { conversation: '.allow 60176666666' });
+  await deliver(fan, { conversation: '.menu' });
+  // A member's own poll is not a command.
+  const before = sent.length;
+  await deliver(fan, { pollCreationMessageV3: { name: 'Makan mana?', options: [{ optionName: 'A' }, { optionName: 'B' }] } });
+  assert.equal(sent.length, before);
+
+  await deliver(owner, { pollCreationMessageV3: { name: '.broadcast Puas hati dengan bot?',
+    options: [{ optionName: 'Puas hati' }, { optionName: 'Kurang puas hati' }], selectableOptionsCount: 0 } });
+  assert.match(sent.at(-1).text, /Pratonton Poll \(1 ahli akan terima\):\n\n📢 Puas hati dengan bot\?\n◯ Puas hati\n◯ Kurang puas hati\n\(boleh pilih lebih dari satu\)/);
+  await deliver(owner, { conversation: '.broadcast ya' });
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const polls = sent.filter(message => message.poll);
+  assert.deepEqual(polls.map(message => message.jid), [fan]);
+  assert.deepEqual(polls[0].poll, { name: '📢 Puas hati dengan bot?', values: ['Puas hati', 'Kurang puas hati'], selectableCount: 0 });
+  assert.match(sent.at(-1).text, /Pengumuman selesai: 1 dihantar/);
+});
