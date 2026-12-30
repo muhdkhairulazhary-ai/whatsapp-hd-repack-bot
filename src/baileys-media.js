@@ -68,11 +68,23 @@ function replyFor({ stage, reason, limitBytes, limitSeconds }) {
   return userMessages[reason] || userMessages[stage] || 'Video gagal diproses. Sila cuba fail MP4 atau MOV yang lebih pendek.';
 }
 
+// A WhatsApp poll the admin created (any of its three message versions).
+export function pollOf(message) {
+  for (let i = 0; i < 5 && message?.ephemeralMessage; i++) message = message.ephemeralMessage.message;
+  const poll = message?.pollCreationMessage || message?.pollCreationMessageV2 || message?.pollCreationMessageV3;
+  if (!poll || typeof poll.name !== 'string') return undefined;
+  const values = (poll.options ?? []).map(option => option?.optionName).filter(value => typeof value === 'string' && value.trim());
+  return { name: poll.name, values, selectableCount: Number(poll.selectableOptionsCount) || 0 };
+}
+
 function commandText(message) {
   // Match Baileys' bounded wrapper traversal without dispatching edited messages.
   for (let i = 0; i < 5 && message?.ephemeralMessage; i++) message = message.ephemeralMessage.message;
   const text = message?.conversation || message?.extendedTextMessage?.text;
-  return typeof text === 'string' ? text : '';
+  if (typeof text === 'string') return text;
+  // Only ".broadcast" is read from a poll question; other polls are not commands.
+  const question = pollOf(message)?.name ?? '';
+  return /^\S*broadcast\b/i.test(question.trim()) ? question : '';
 }
 
 // The admin replies ".retry" from the bot's own phone to a member's failed video.
@@ -601,7 +613,7 @@ export function createMessageHandler({
 
   let broadcastDraft;
   let broadcasting;
-  async function broadcastReply(sock, key, jid, body) {
+  async function broadcastReply(sock, key, jid, body, poll) {
     const p = branding.prefix;
     if (!isAllowedSender) return 'Pengumuman perlukan BOT_ALLOWED_NUMBERS supaya hanya admin boleh menghantarnya.';
     if (!(await isAllowedSender.isOwner(sock, key, jid))) return 'Arahan ini untuk admin sahaja.';
@@ -620,7 +632,7 @@ export function createMessageHandler({
       if (broadcasting) return `📢 Pengumuman sedang dihantar (${broadcasting.sent + broadcasting.failed}/${broadcasting.total}).`;
       if (!broadcastDraft || Date.now() - broadcastDraft.at > 10 * 60_000) return `Tiada draf. Taip ${p}broadcast <mesej> dahulu.`;
       if (deliveryGuard?.blocked) return '⚠️ WhatsApp sedang menghadkan akaun bot. Pengumuman tidak dihantar.';
-      const { text } = broadcastDraft;
+      const { content } = broadcastDraft;
       broadcastDraft = undefined;
       const recipients = await broadcastRecipients(sock);
       if (!recipients.length) return 'Tiada ahli untuk dihantar.';
@@ -631,7 +643,7 @@ export function createMessageHandler({
         await new Promise(resolve => setTimeout(resolve, broadcastDelay()));
         for (const target of recipients) {
           if (run.cancelled || stopping || deliveryGuard?.blocked) break;
-          try { await sock.sendMessage(target, { text }); run.sent++; } catch { run.failed++; }
+          try { await sock.sendMessage(target, content); run.sent++; } catch { run.failed++; }
           if (run.sent + run.failed < run.total) await new Promise(resolve => setTimeout(resolve, broadcastDelay()));
         }
         broadcasting = undefined;
@@ -642,9 +654,22 @@ export function createMessageHandler({
       const minutes = Math.max(1, Math.round(recipients.length * 6 / 60));
       return `📢 Menghantar kepada ${recipients.length} ahli, satu demi satu (lebih kurang ${minutes} minit). Anda akan dimaklumkan bila siap.`;
     }
+    if (poll) {
+      // The same poll goes to every member; WhatsApp limits the question to 255 characters.
+      const question = body.trim();
+      if (!question) return `Tulis soalan selepas ${p}broadcast dalam Poll.`;
+      if (poll.values.length < 2 || poll.values.length > 12) return 'Poll perlu 2 hingga 12 pilihan.';
+      const name = `📢 ${question}`.length <= 255 ? `📢 ${question}` : question.slice(0, 255);
+      const selectableCount = Math.min(poll.selectableCount, poll.values.length);
+      broadcastDraft = { content: { poll: { name, values: poll.values, selectableCount } }, at: Date.now() };
+      const count = (await broadcastRecipients(sock)).length;
+      return `👀 Pratonton Poll (${count} ahli akan terima):\n\n${name}\n${poll.values.map(value => `◯ ${value}`).join('\n')}\n`
+        + `(${selectableCount === 1 ? 'pilih satu' : 'boleh pilih lebih dari satu'})\n\n━━━━━━━━━━\n`
+        + `Taip ${p}broadcast ya untuk hantar, atau ${p}broadcast batal.\nUndian akan muncul dalam chat setiap ahli di phone bot.`;
+    }
     if (body.trim().length > 2000) return 'Mesej terlalu panjang (maksimum 2000 aksara).';
     const text = `📢 Pengumuman ${branding.name} HD Bot\n\n${body.trim()}`;
-    broadcastDraft = { text, at: Date.now() };
+    broadcastDraft = { content: { text }, at: Date.now() };
     const count = (await broadcastRecipients(sock)).length;
     return `👀 Pratonton (${count} ahli akan terima):\n\n${text}\n\n━━━━━━━━━━\nTaip ${p}broadcast ya untuk hantar, atau ${p}broadcast batal.`;
   }
@@ -984,7 +1009,7 @@ export function createMessageHandler({
             } else if (action === branding.prefix + 'stats') {
               reply = isAllowedSender && !(await isAllowedSender.isOwner(sock, messageKey, jid)) ? 'Arahan ini untuk admin sahaja.' : await statsReply();
             } else if (action === branding.prefix + 'broadcast') {
-              reply = await broadcastReply(sock, messageKey, jid, text.trim().slice(action.length));
+              reply = await broadcastReply(sock, messageKey, jid, text.trim().slice(action.length), pollOf(msg.message));
             } else {
             const accountJid = [branding.prefix + 'status', branding.prefix + 'daftar', branding.prefix + 'hdr'].includes(action)
               ? await accountAddress(sock, messageKey, jid) : jid;
