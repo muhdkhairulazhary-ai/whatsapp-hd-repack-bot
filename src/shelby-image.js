@@ -53,10 +53,21 @@ export async function processImage(input, directory, format, signal) {
   }
   const png = format === 'PNG';
   const output = path.join(directory, png ? 'output.png' : 'output.jpg');
-  await runTool('convert', [
-    ...limits, '-regard-warnings', source, '-auto-orient', '-strip',
+  const convert = (strict, memory) => runTool('convert', [
+    ...(memory ? limits.map(value => value === '48MiB' ? memory : value) : limits),
+    ...(strict ? ['-regard-warnings'] : []), source, '-auto-orient', '-strip',
     ...(png ? [] : ['-sampling-factor', '4:4:4', '-quality', '96']), output
   ], args);
+  try {
+    await convert(true);
+  } catch (error) {
+    // Newer iPhone HEIC files (edited photos, HDR gain maps, depth or Live Photo data)
+    // make the Debian ImageMagick/libheif print warnings for the extra images, and a
+    // 24 MP HEIC can outgrow the 48 MiB pixel cache. Retry once leniently with more
+    // memory; only the primary image is read either way.
+    if (format !== 'HEIC' || signal?.aborted || ['shutdown', 'cancelled', 'timeout'].includes(error?.reason)) throw error;
+    await convert(false, '160MiB');
+  }
 
   return {
     path: output, mimetype: png ? 'image/png' : 'image/jpeg',
