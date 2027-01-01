@@ -34,6 +34,23 @@ jobs:
           BAILEYS_V6_AUTH_MODULE="$legacy_dir/src/baileys-remote-auth.js" node --test --test-name-pattern='v7 native LID' test/baileys-remote-auth.test.js
       - name: Build Docker image
         run: docker build -t whatsapp-hd-baileys:test .
+      - name: Convert an iPhone-style HEIC inside the image
+        run: |
+          docker run --rm -u root whatsapp-hd-baileys:test sh -ec '
+            echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/backports.list
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends -t bookworm-backports libheif-plugin-x265 >/dev/null
+            mkdir -p /tmp/heic && cd /tmp/heic
+            convert -size 4032x3024 gradient:orange-navy -rotate 90 source.png
+            heif-enc -q 80 -o sample.heic source.png
+            identify -ping HEIC:sample.heic[0]
+            node --input-type=module -e "
+              import { detectImageFormat, processImage } from \"/app/src/shelby-image.js\";
+              const format = await detectImageFormat(\"/tmp/heic/sample.heic\");
+              const result = await processImage(\"/tmp/heic/sample.heic\", \"/tmp/heic\", format);
+              console.log(format, JSON.stringify(result.metrics));
+              if (format !== \"HEIC\" || result.metrics.output.width !== 3024 || result.metrics.output.height !== 4032) process.exit(1);
+            "
+          '
       - name: Reproduce the startup 404 at the affected deployment revision
         if: github.event_name == 'pull_request' && github.event.pull_request.base.sha == 'c2070878f71e6dc4af3651d6c8773b1d7cc8d238'
         run: |

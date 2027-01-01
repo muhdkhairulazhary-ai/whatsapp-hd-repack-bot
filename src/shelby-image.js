@@ -47,33 +47,57 @@ export async function processImage(input, directory, format, signal) {
     return { width, height };
   }
 
-  const size = await dimensions(source);
-  if (size.width * size.height > MAX_PIXELS) {
-    throw new VideoError('image', 'image_pixel_limit', 'Image exceeds the pixel limit.');
+  const stopped = error => signal?.aborted || ['shutdown', 'cancelled', 'timeout'].includes(error?.reason);
+  const checkPixels = ({ width, height }) => {
+    if (width * height > MAX_PIXELS) throw new VideoError('image', 'image_pixel_limit', 'Image exceeds the pixel limit.');
+  };
+  const heic = format === 'HEIC';
+  // Debian's ImageMagick can fail on newer iPhone HEIC files (edited photos, HDR gain
+  // maps, depth or Live Photo data) with exit 1 and no message, even for -ping. For HEIC
+  // the size is therefore measured when possible and otherwise checked on the result,
+  // whose decode is already bounded by the 12000 px width and height limits.
+  let size;
+  try {
+    size = await dimensions(source);
+  } catch (error) {
+    if (!heic || stopped(error)) throw error;
   }
+  if (size) checkPixels(size);
   const png = format === 'PNG';
   const output = path.join(directory, png ? 'output.png' : 'output.jpg');
-  const convert = (strict, memory) => runTool('convert', [
+  const convert = (from, strict, memory) => runTool('convert', [
     ...(memory ? limits.map(value => value === '48MiB' ? memory : value) : limits),
-    ...(strict ? ['-regard-warnings'] : []), source, '-auto-orient', '-strip',
+    ...(strict ? ['-regard-warnings'] : []), from, '-auto-orient', '-strip',
     ...(png ? [] : ['-sampling-factor', '4:4:4', '-quality', '96']), output
   ], args);
   try {
-    await convert(true);
+    await convert(source, true);
   } catch (error) {
-    // Newer iPhone HEIC files (edited photos, HDR gain maps, depth or Live Photo data)
-    // make the Debian ImageMagick/libheif print warnings for the extra images, and a
-    // 24 MP HEIC can outgrow the 48 MiB pixel cache. Retry once leniently with more
-    // memory; only the primary image is read either way.
-    if (format !== 'HEIC' || signal?.aborted || ['shutdown', 'cancelled', 'timeout'].includes(error?.reason)) throw error;
-    await convert(false, '160MiB');
+    if (!heic || stopped(error)) throw error;
+    try {
+      // Retry leniently with a larger pixel cache; only the primary image is read.
+      await convert(source, false, '160MiB');
+    } catch (lenientError) {
+      if (stopped(lenientError)) throw lenientError;
+      // Last resort: libheif's own decoder, which applies the HEIC rotation itself.
+      const decoded = path.join(directory, 'decoded.jpg');
+      try {
+        await runTool('heif-dec', ['-q', '98', input, decoded], args);
+      } catch (decError) {
+        if (stopped(decError) || decError?.reason !== 'tool_start_failed') throw decError;
+        await runTool('heif-convert', ['-q', '98', input, decoded], args); // libheif before 1.18
+      }
+      await convert(`JPEG:${decoded}[0]`, false, '160MiB');
+    }
   }
+  const result = await dimensions(output);
+  checkPixels(result);
 
   return {
     path: output, mimetype: png ? 'image/png' : 'image/jpeg',
     metrics: {
-      input: { ...size, bytes: (await stat(input)).size },
-      output: { ...await dimensions(output), bytes: (await stat(output)).size }
+      input: { ...(size ?? result), bytes: (await stat(input)).size },
+      output: { ...result, bytes: (await stat(output)).size }
     }
   };
 }
