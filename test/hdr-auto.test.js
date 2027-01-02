@@ -12,14 +12,14 @@ import { commandReply } from '../src/shelby-commands.js';
 
 const exec = promisify(execFile);
 
-async function clip(t, { hdr, audioCodec = 'aac' }) {
+async function clip(t, { hdr, audioCodec = 'aac', primaries = 'bt2020' }) {
   const dir = await mkdtemp(join(tmpdir(), 'shelby-hdr-auto-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const input = join(dir, 'input.mov');
   const video = hdr
     ? ['-c:v', 'libx265', '-threads:v', '1', '-pix_fmt', 'yuv420p10le',
-      '-x265-params', 'pools=none:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc',
-      '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-tag:v', 'hvc1', '-movflags', '+write_colr']
+      '-x265-params', `pools=none:frame-threads=1:log-level=error:colorprim=${primaries}:transfer=arib-std-b67:colormatrix=bt2020nc`,
+      '-color_primaries', primaries, '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-tag:v', 'hvc1', '-movflags', '+write_colr']
     : ['-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuv420p'];
   await exec('ffmpeg', ['-v', 'error', '-filter_threads', '1', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=30',
     '-f', 'lavfi', '-i', 'sine=frequency=500', '-t', '0.7', ...video, '-c:a', audioCodec, '-ac', '2', input]);
@@ -40,17 +40,50 @@ test('auto processes an SDR source normally and reports it is not HDR', async t 
   assert.equal(result.hdrSource, false);
 });
 
-test('auto falls back to the standard path for an HDR source it cannot preserve', async t => {
+test('HDR with audio that is not AAC-LC keeps the video copied and re-encodes only the audio', async t => {
   const { input, output } = await clip(t, { hdr: true, audioCodec: 'ac3' });
-  const result = await repackVideo(input, output, { statusVideo: true, preserveHdr: 'auto' });
+  for (const mode of ['auto', true]) {
+    const result = await repackVideo(input, output, { statusVideo: true, preserveHdr: mode,
+      readMemory() { assert.fail('the video must not be re-encoded'); } });
+    assert.equal(result.hdrPreserved, true);
+    assert.equal(result.videoMode, 'copy');
+    assert.equal(result.audioMode, 'encode');
+    const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,profile,color_transfer', '-of', 'json', output]);
+    const streams = JSON.parse(stdout).streams;
+    assert.equal(streams[0].color_transfer, 'arib-std-b67');
+    assert.equal(streams[1].codec_name, 'aac');
+    assert.equal(streams[1].profile, 'LC');
+  }
+});
+
+test('auto falls back to the standard path for an HDR source it cannot preserve, and says why', async t => {
+  const { input, output } = await clip(t, { hdr: true, primaries: 'bt709' });
+  const fallbacks = [];
+  const result = await repackVideo(input, output, { statusVideo: true, preserveHdr: 'auto',
+    onVideoStage: update => { if (update.stage === 'hdr_fallback') fallbacks.push(update); } });
   assert.notEqual(result.hdrPreserved, true);
   assert.equal(result.hdrSource, true);
-  assert.equal(result.audioMode, 'encode');
+  assert.deepEqual(fallbacks, [{ stage: 'hdr_fallback', reason: 'hdr_unsupported', blockers: ['primaries'] }]);
 });
 
 test('on still rejects an HDR source it cannot preserve instead of falling back', async t => {
-  const { input, output } = await clip(t, { hdr: true, audioCodec: 'ac3' });
+  const { input, output } = await clip(t, { hdr: true, primaries: 'bt709' });
   await assert.rejects(repackVideo(input, output, { statusVideo: true, preserveHdr: true }), { reason: 'hdr_unsupported' });
+});
+
+test('hdrRemuxBlockers accepts Dolby Vision 8.1 on PQ and 8.4 on HLG, and names what blocks the rest', async () => {
+  const { hdrRemuxBlockers } = await import('../src/ffmpeg.js');
+  const base = { codec_name: 'hevc', profile: 'Main 10', pix_fmt: 'yuv420p10le', color_primaries: 'bt2020',
+    color_space: 'bt2020nc', codec_tag_string: 'hvc1', side_data_list: [] };
+  const dv = (transfer, compatibility) => ({ ...base, color_transfer: transfer, side_data_list: [{ side_data_type: 'DOVI configuration record',
+    dv_profile: 8, dv_bl_signal_compatibility_id: compatibility, rpu_present_flag: 1, bl_present_flag: 1, el_present_flag: 0 }] });
+  assert.deepEqual(hdrRemuxBlockers(dv('smpte2084', 1)), []);
+  assert.deepEqual(hdrRemuxBlockers(dv('arib-std-b67', 4)), []);
+  assert.deepEqual(hdrRemuxBlockers(dv('arib-std-b67', 1)), ['dolby_vision_profile']);
+  assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'smpte2084' }, { codec_name: 'ac3', channels: 6 }), []);
+  assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'smpte2084' }, { codec_name: 'unknown' }), ['audio_unreadable']);
+  assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'bt709', pix_fmt: 'yuv420p', codec_tag_string: 'dvh1' }),
+    ['pix_fmt', 'transfer', 'tag', 'dolby_vision_profile']);
 });
 
 test('.hdr auto is stored, reported and survives a reopened store (local and Redis)', async t => {

@@ -347,12 +347,14 @@ const dolbyVisionRecords = video =>
   (video.side_data_list ?? []).filter(side => /dovi|dolby vision/i.test(side.side_data_type || ''));
 const dolbyVision = video => /^(dvhe|dvh1)$/.test(video.codec_tag_string) || dolbyVisionRecords(video).length > 0;
 
-function compatibleDolbyVision84(video) {
+// Dolby Vision profile 8 with a cross-compatible base layer: 8.4 (HLG, iPhone) or 8.1 (HDR10/PQ,
+// many Android phones). Players without Dolby Vision show the HLG or HDR10 base layer.
+function compatibleDolbyVision8(video) {
   const [record, extra] = dolbyVisionRecords(video);
+  const compatibility = { 4: 'arib-std-b67', 1: 'smpte2084' }[record?.dv_bl_signal_compatibility_id];
   return record?.side_data_type === 'DOVI configuration record' && !extra &&
-    video.color_transfer === 'arib-std-b67' && record.dv_profile === 8 &&
-    record.dv_bl_signal_compatibility_id === 4 && record.rpu_present_flag === 1 &&
-    record.bl_present_flag === 1 && record.el_present_flag === 0;
+    Boolean(compatibility) && video.color_transfer === compatibility && record.dv_profile === 8 &&
+    record.rpu_present_flag === 1 && record.bl_present_flag === 1 && record.el_present_flag === 0;
 }
 
 function isHdrCandidate(video) {
@@ -372,19 +374,33 @@ function hdrPacketFingerprint(file, track, signal) {
   ], { stage: 'verification', timeoutMs: 30_000, hashOutput: true, signal });
 }
 
+// Every reason this source cannot be copied as HDR, for the log; empty when it can. Audio that
+// is not AAC-LC stereo no longer blocks the copy: it is re-encoded while the video stays untouched.
+export function hdrRemuxBlockers(video, audio) {
+  const blockers = [];
+  if (video.codec_name !== 'hevc') blockers.push('codec');
+  if (video.profile !== 'Main 10') blockers.push('profile');
+  if (video.pix_fmt !== 'yuv420p10le') blockers.push('pix_fmt');
+  if (!hdrTransfers.has(video.color_transfer)) blockers.push('transfer');
+  if (video.color_primaries !== 'bt2020') blockers.push('primaries');
+  if (!['bt2020nc', 'bt2020c'].includes(video.color_space)) blockers.push('matrix');
+  if (!/^(hvc1|hev1)$/.test(video.codec_tag_string)) blockers.push('tag');
+  if (!standardRotation(video)) blockers.push('rotation');
+  if (dolbyVision(video) && !compatibleDolbyVision8(video)) blockers.push('dolby_vision_profile');
+  if (audio && !compatibleAudio(audio) && (!audio.codec_name || ['unknown', 'none'].includes(audio.codec_name))) blockers.push('audio_unreadable');
+  return blockers;
+}
+
 function hdrRemuxCompatible(video, audio) {
-  const hasDolbyVision = dolbyVision(video);
-  return !(video.codec_name !== 'hevc' || video.profile !== 'Main 10' || video.pix_fmt !== 'yuv420p10le' ||
-      !hdrTransfers.has(video.color_transfer) || video.color_primaries !== 'bt2020' ||
-      !['bt2020nc', 'bt2020c'].includes(video.color_space) || !/^(hvc1|hev1)$/.test(video.codec_tag_string) ||
-      !standardRotation(video) || (hasDolbyVision && !compatibleDolbyVision84(video)) || (audio && !compatibleAudio(audio)));
+  return hdrRemuxBlockers(video, audio).length === 0;
 }
 
 async function remuxHdr(inputPath, outputPath, input, { signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes }) {
   const { video, audio } = input;
   const hasDolbyVision = dolbyVision(video);
+  const copyAudio = !audio || compatibleAudio(audio);
   if (!hdrRemuxCompatible(video, audio)) {
-    throw new VideoError('validation', 'hdr_unsupported', 'HDR preservation requires a compatible Main 10 HLG, HDR10 or Dolby Vision 8.4 source.');
+    throw new VideoError('validation', 'hdr_unsupported', 'HDR preservation requires a compatible Main 10 HLG, HDR10 or Dolby Vision 8.1/8.4 source.');
   }
   onVideoStage?.({ stage: 'attempt', videoMode: 'copy', durationSeconds: input.duration, attempt: 1,
     ...mediaMetrics(input, inputBytes) });
@@ -392,6 +408,7 @@ async function remuxHdr(inputPath, outputPath, input, { signal, convert, onVideo
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-threads', '1', '-protocol_whitelist', 'file',
     '-copyts', '-f', 'mov', '-noautorotate', '-i', inputPath, '-map', `0:${video.index}`,
     ...(audio ? ['-map', `0:${audio.index}`] : []), '-c', 'copy', '-tag:v', video.codec_tag_string,
+    ...(copyAudio ? [] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000', '-threads:a', '1']),
     // FFmpeg's MP4 muxer omits the Dolby Vision configuration record by default.
     ...(hasDolbyVision ? ['-strict', 'unofficial'] : []),
     '-avoid_negative_ts', 'disabled', '-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart+write_colr', outputPath
@@ -411,19 +428,28 @@ async function remuxHdr(inputPath, outputPath, input, { signal, convert, onVideo
     const streamSideData = stream => [...(stream.side_data_list ?? [])].sort(
       (a, b) => a.side_data_type.localeCompare(b.side_data_type)
     );
-    const mismatched = () => new VideoError('verification', 'hdr_metadata_changed', 'Could not verify lossless HDR output.');
-    if (!/^(isom|mp4)/.test(actual.brand) || !actual.video.extradata_hash ||
-        fields.some(key => video[key] !== actual.video[key]) ||
-        !isDeepStrictEqual(streamSideData(video), streamSideData(actual.video)) ||
-        (hasDolbyVision && !compatibleDolbyVision84(actual.video)) ||
-        Boolean(audio) !== Boolean(actual.audio) ||
-        (audio && audioFields.some(key => audio[key] !== actual.audio[key]))) throw mismatched();
-    for (const [before, after] of [[video, actual.video], ...(audio ? [[audio, actual.audio]] : [])]) {
+    // The failed check goes in the log, so a video that falls back to SDR says why.
+    const mismatched = check => new VideoError('verification', 'hdr_metadata_changed', 'Could not verify lossless HDR output.', { check });
+    const changed = fields.filter(key => video[key] !== actual.video[key]);
+    if (!/^(isom|mp4)/.test(actual.brand)) throw mismatched('brand');
+    if (!actual.video.extradata_hash) throw mismatched('extradata');
+    if (changed.length) throw mismatched(`video:${changed.join(',')}`);
+    if (!isDeepStrictEqual(streamSideData(video), streamSideData(actual.video))) throw mismatched('side_data');
+    if (hasDolbyVision && !compatibleDolbyVision8(actual.video)) throw mismatched('dolby_vision');
+    if (Boolean(audio) !== Boolean(actual.audio)) throw mismatched('audio_track');
+    if (audio && copyAudio && audioFields.some(key => audio[key] !== actual.audio[key])) throw mismatched('audio_fields');
+    if (audio && !copyAudio) {
+      // Re-encoded audio: AAC-LC stereo that still spans the source, as on the standard path.
+      const end = track => Number(track.start_time) + Number(track.duration);
+      if (!compatibleAudio(actual.audio) || Math.abs(end(audio) - end(actual.audio)) > 0.35 ||
+          Math.abs(Number(audio.start_time) - Number(actual.audio.start_time)) > 0.35) throw mismatched('audio_encoded');
+    }
+    for (const [before, after] of [[video, actual.video], ...(audio && copyAudio ? [[audio, actual.audio]] : [])]) {
       const hash = await hdrPacketFingerprint(inputPath, before, signal);
-      if (hash !== await hdrPacketFingerprint(outputPath, after, signal)) throw mismatched();
+      if (hash !== await hdrPacketFingerprint(outputPath, after, signal)) throw mismatched(before === video ? 'video_packets' : 'audio_packets');
     }
     return {
-      videoMode: 'copy', audioMode: audio ? 'copy' : 'none', hdrPreserved: true,
+      videoMode: 'copy', audioMode: audio ? (copyAudio ? 'copy' : 'encode') : 'none', hdrPreserved: true,
       input: mediaMetrics(input, inputBytes ?? (await stat(inputPath)).size),
       output: mediaMetrics(actual, output.size)
     };
@@ -463,12 +489,16 @@ export async function repackVideo(inputPath, outputPath, {
     if (preserveHdr !== 'auto') {
       return remuxHdr(inputPath, outputPath, input, { signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes });
     }
-    if (hdrRemuxCompatible(input.video, input.audio)) {
+    const blockers = hdrRemuxBlockers(input.video, input.audio);
+    if (!blockers.length) {
       try {
         return await remuxHdr(inputPath, outputPath, input, { signal, convert, onVideoStage, onStage, inputBytes, maxOutputBytes });
       } catch (error) {
         if (!(error instanceof VideoError) || !['hdr_metadata_changed', 'hdr_unsupported'].includes(error.reason)) throw error;
+        onVideoStage?.({ stage: 'hdr_fallback', reason: error.reason, check: error.details?.check });
       }
+    } else {
+      onVideoStage?.({ stage: 'hdr_fallback', reason: 'hdr_unsupported', blockers });
     }
   }
 

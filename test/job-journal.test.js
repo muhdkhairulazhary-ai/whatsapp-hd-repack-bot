@@ -68,7 +68,9 @@ test('a finished job leaves the journal; a restart resumes unfinished ones and g
   ]);
   const downloads = [];
   const sent = [];
-  const handler = createMessageHandler({ tempRoot: dir, journal, log: { info() {}, warn() {}, error() {} },
+  const recorded = [];
+  const usage = { record: async (...args) => { recorded.push(args); }, list: async () => [] };
+  const handler = createMessageHandler({ tempRoot: dir, journal, usage, log: { info() {}, warn() {}, error() {} },
     downloadMediaMessage: async msg => { downloads.push(msg.key.id); return Readable.from([bytes]); } });
   t.after(() => handler.stop());
   const sock = { async sendMessage(jid, content) { sent.push({ jid, ...content }); return { key: { remoteJid: jid, fromMe: true, id: 'k' + sent.length } }; } };
@@ -80,6 +82,7 @@ test('a finished job leaves the journal; a restart resumes unfinished ones and g
   assert.equal(sent.filter(message => /tidak sempat diproses[\s\S]*hantar semula/.test(message.text || '')).length, 2);
   assert.ok(sent.some(message => message.video), 'the resumed video is delivered');
   assert.equal(journal.records.size, 0);
+  assert.deepEqual(recorded, [['60123456789', 'video', bytes.length]], 'each processed video counts for its sender');
 
   // A new job is journaled while it runs and removed when it is done.
   await handler(sock, { type: 'notify', messages: [video('new1')] });

@@ -443,3 +443,39 @@ test('.broadcast sent as a WhatsApp poll goes to members as the same poll', asyn
   assert.deepEqual(polls[0].poll, { name: '📢 Puas hati dengan bot?', values: ['Puas hati', 'Kurang puas hati'], selectableCount: 0 });
   assert.match(sent.at(-1).text, /Pengumuman selesai: 1 dihantar/);
 });
+
+test('.users lists each sender with counts, size, dates and TikTok, for the admin only', async t => {
+  const { command } = requestRedis();
+  const members = createMemberStore(env, command);
+  const records = [
+    { entry: '60171234567', videos: 3, images: 1, bytes: 1_250_000_000, first: Date.UTC(2026, 11, 28, 2), last: Date.UTC(2027, 0, 2, 6, 5) },
+    { entry: 'lid:143839058727099', videos: 1, images: 0, bytes: 40_000_000, first: Date.UTC(2027, 0, 1, 2), last: Date.UTC(2027, 0, 1, 2) }
+  ];
+  const usage = { list: async () => records, record: async () => {} };
+  const handler = createMessageHandler({ log: { info() {}, warn() {}, error() {} }, allowedNumbers: '60123456789',
+    members, usage, requests: createAccessRequests(env, command) });
+  t.after(() => handler.stop());
+  const sent = [];
+  const sock = { sendMessage: async (jid, message) => { sent.push({ jid, text: message.text }); return { key: { id: 'x' } }; } };
+  let n = 0;
+  const say = async (from, text) => {
+    await handler(sock, { type: 'notify', messages: [{ key: { remoteJid: from, id: 'u' + (++n) }, message: { conversation: text } }] });
+    for (let i = 0; i < 6; i++) await flush();
+  };
+  const owner = '60123456789@s.whatsapp.net';
+  await say(owner, '.allow 60171234567 @fan_satu');
+  await say('60171234567@s.whatsapp.net', '.users');
+  assert.match(sent.at(-1).text, /admin sahaja/);
+  await say(owner, '.users');
+  assert.equal(sent.at(-1).text, [
+    '👥 Pengguna Shelby+ HD Bot · 2',
+    'Jumlah: 4 video · 1 gambar · 1.29 GB',
+    '',
+    '1. 60171234567 · @fan_satu',
+    '   3 video · 1 gambar · 1.25 GB',
+    '   Pertama 28 Dis · Terakhir 2 Jan 14:05',
+    '2. ID 143839058727099',
+    '   1 video · 40 MB',
+    '   Pertama 1 Jan · Terakhir 1 Jan 10:00'
+  ].join('\n'));
+});

@@ -6,6 +6,7 @@ import { createMemberStore, parseMemberEntry } from './member-store.js';
 import { createAccessRequests, parseTikTok } from './access-requests.js';
 import { createJobJournal } from './job-journal.js';
 import { createContactBook } from './contact-book.js';
+import { createUsageStore } from './usage-store.js';
 import { createCommandReceipts } from './baileys-command-receipts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -25,7 +26,7 @@ const DOWNLOAD_TIMEOUT_MS = 180_000;
 
 const unavailable = 'Perkhidmatan tidak tersedia buat sementara waktu. Sila cuba lagi.';
 const userMessages = {
-  hdr_unsupported: 'HDR Preserve tidak menyokong trek video atau audio ini. Hantar HEVC Main 10 HLG/HDR10 atau Dolby Vision 8.4 yang serasi atau pilih .hdr off untuk mod HD biasa.',
+  hdr_unsupported: 'HDR Preserve tidak menyokong trek video atau audio ini. Hantar HEVC Main 10 HLG/HDR10 atau Dolby Vision 8.1/8.4 yang serasi atau pilih .hdr off untuk mod HD biasa.',
   hdr_metadata_changed: 'HDR tidak dapat disahkan selepas pembungkusan semula. Video tidak ditukar ke SDR.',
   hdr_preference_unavailable: 'Tetapan HDR tidak dapat dibaca buat sementara waktu. Sila cuba lagi.',
   unsupported_image: 'Format gambar tidak disokong. Sila hantar JPEG, PNG atau HEIC.',
@@ -122,6 +123,7 @@ export function createMessageHandler({
   journal = createJobJournal(),
   resumeDelayMs = 5_000,
   contacts = createContactBook(),
+  usage = createUsageStore(),
   broadcastDelay = () => 4_000 + Math.random() * 4_000
 }) {
   const isAllowedSender = createSenderFilter(parseAllowedNumbers(allowedNumbers), members);
@@ -506,6 +508,44 @@ export function createMessageHandler({
     await Promise.all(waits);
   }
 
+  // ---------------- Admin: .users ----------------
+  // The sender as the member list knows them: phone number when WhatsApp reveals it, else "lid:<id>".
+  async function senderEntry(sock, key, jid) {
+    if (isAllowedSender) {
+      const who = await isAllowedSender.resolve(sock, key, jid);
+      return who.phone || (who.lid && `lid:${who.lid}`);
+    }
+    const user = String(jid).split('@')[0].split(':')[0];
+    return /@lid$/.test(jid) ? `lid:${user}` : user;
+  }
+  const MONTHS = ['Jan', 'Feb', 'Mac', 'Apr', 'Mei', 'Jun', 'Jul', 'Ogo', 'Sep', 'Okt', 'Nov', 'Dis'];
+  const myDate = (ms, withTime) => {
+    const d = new Date(ms + 8 * 3_600_000);
+    const date = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+    return withTime ? `${date} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}` : date;
+  };
+  const size = b => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`;
+  async function usersReply() {
+    if (!usage) return 'Statistik pengguna perlukan Redis (BAILEYS_AUTH_REDIS_URL, BAILEYS_AUTH_REDIS_TOKEN, BAILEYS_AUTH_ENCRYPTION_KEY).';
+    const users = await usage.list();
+    if (!users.length) return 'Belum ada rekod pengguna. Rekod bermula dari video atau gambar pertama yang berjaya selepas ciri ini aktif.';
+    const totals = users.reduce((sum, user) => ({ videos: sum.videos + user.videos, images: sum.images + user.images, bytes: sum.bytes + user.bytes }),
+      { videos: 0, images: 0, bytes: 0 });
+    const lines = [`👥 Pengguna ${branding.name} HD Bot · ${users.length}`,
+      `Jumlah: ${totals.videos} video · ${totals.images} gambar · ${size(totals.bytes)}`, ''];
+    const shown = users.slice(0, 40);
+    for (const [i, user] of shown.entries()) {
+      const tiktok = members ? await members.tiktokOf(user.entry).catch(() => undefined) : undefined;
+      const who = user.entry.startsWith('lid:') ? `ID ${user.entry.slice(4)}` : user.entry;
+      const counts = [user.videos && `${user.videos} video`, user.images && `${user.images} gambar`].filter(Boolean).join(' · ');
+      lines.push(`${i + 1}. ${who}${tiktok ? ` · @${tiktok}` : ''}`,
+        `   ${counts} · ${size(user.bytes)}`,
+        `   Pertama ${myDate(user.first)} · Terakhir ${myDate(user.last, true)}`);
+    }
+    if (users.length > shown.length) lines.push('', `…dan ${users.length - shown.length} lagi.`);
+    return lines.join('\n');
+  }
+
   // ---------------- Admin: .stats and .broadcast ----------------
   const bootedAt = Date.now();
   // Since this process started; .stats prefers the dashboard history when it is configured.
@@ -803,6 +843,10 @@ export function createMessageHandler({
           statusVideo: true, signal, onStage: timing, inputBytes: bytes, readMemory, maxOutputBytes,
           onSizePlan: fields => log.info?.(fields, 'HEVC output size budget'),
           onVideoStage: update => {
+            if (update.stage === 'hdr_fallback') {
+              log.info?.(update, 'HDR copy not possible, using the standard path');
+              return;
+            }
             if (update.stage === 'downscale') {
               log.info?.(update, 'High-resolution video downscaled to fit memory');
               if (!downscaleNoticeSent) {
@@ -889,6 +933,11 @@ export function createMessageHandler({
         if (accounts) await accounts.record(await accountAddress(sock, msg.key, jid), image ? 'image' : 'video');
       } catch {
         log.error({ stage: 'account', reason: 'statistics_write_failed' }, 'Account update failed');
+      }
+      try {
+        if (usage) await usage.record(await senderEntry(sock, msg.key, jid), image ? 'image' : 'video', bytes);
+      } catch {
+        log.warn?.({ stage: 'usage', reason: 'write_failed' }, 'Usage update failed');
       }
     } catch (error) {
       const failure = signal.reason === 'shutdown' && !(error instanceof VideoError)
@@ -1006,6 +1055,8 @@ export function createMessageHandler({
             const memberCommand = [branding.prefix + 'allow', branding.prefix + 'remove', branding.prefix + 'members', branding.prefix + 'pending'].includes(action);
             if (memberCommand) {
               reply = await memberReply(sock, messageKey, jid, action.slice(branding.prefix.length), text.trim().split(/\s+/).slice(1).join(' '));
+            } else if (action === branding.prefix + 'users') {
+              reply = isAllowedSender && !(await isAllowedSender.isOwner(sock, messageKey, jid)) ? 'Arahan ini untuk admin sahaja.' : await usersReply();
             } else if (action === branding.prefix + 'stats') {
               reply = isAllowedSender && !(await isAllowedSender.isOwner(sock, messageKey, jid)) ? 'Arahan ini untuk admin sahaja.' : await statsReply();
             } else if (action === branding.prefix + 'broadcast') {
