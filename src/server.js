@@ -7,7 +7,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import pino from 'pino';
 import { config, assertConfigured } from './config.js';
 import { verifyMetaSignature, isAllowedSender } from './security.js';
-import { parseCommand, HELP_TEXT } from './commands.js';
+import { parseCommand, HELP_TEXT, usageReport } from './commands.js';
+import { openUsage } from './usage.js';
 import { repackVideo, VideoError } from './ffmpeg.js';
 import { jobQueue } from './jobs.js';
 import { QueueFullError } from './queue.js';
@@ -35,6 +36,10 @@ const app = express();
 const pendingMedia = new Map();
 const MEDIA_TTL_MS = 30 * 60 * 1000;
 const recentMessages = new Map();
+// Per-number usage log (model B: monitor who messages the bot, no account needed).
+const usage = openUsage(config.statsFile);
+// Who may read the usage report: OWNER_NUMBERS, or ALLOWED_NUMBERS if none set.
+const ownerNumbers = config.ownerNumbers.size ? config.ownerNumbers : config.allowedNumbers;
 app.use(express.static('public'));
 app.use(converterRouter);
 
@@ -95,6 +100,13 @@ async function handleWebhook(payload) {
             else if (command === 'help') await sendText(sender, HELP_TEXT);
             else if (command === 'ping') await sendText(sender, '🏓 Pong! The bot is responding.');
             else if (command === 'status') await sendText(sender, '✅ Bot is online and ready to process videos.');
+            else if (command === 'users') {
+              if (ownerNumbers.size > 0 && isAllowedSender(sender, ownerNumbers)) {
+                await sendText(sender, usageReport(usage.summary()));
+              } else {
+                await sendText(sender, 'I did not recognise that command. Send HELP for instructions, or send me a video.');
+              }
+            }
             else await sendText(sender, 'I did not recognise that command. Send HELP for instructions, or send me a video.');
             continue;
           }
@@ -130,6 +142,7 @@ async function handleWebhook(payload) {
             logger.info({ mode: result.mode, bytes: result.size }, 'Video repacked');
             const mediaId = await uploadMedia(outputPath);
             await sendVideo(sender, mediaId);
+            usage.record(sender, { bytes: result.size }).catch(error => logger.warn({ err: error }, 'Usage log write failed'));
             pendingMedia.delete(sender);
           } catch (error) {
             logger.warn({ err: error, sender }, 'Could not process incoming video');
