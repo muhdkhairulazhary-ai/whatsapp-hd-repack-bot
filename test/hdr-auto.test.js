@@ -12,12 +12,12 @@ import { commandReply } from '../src/shelby-commands.js';
 
 const exec = promisify(execFile);
 
-async function clip(t, { hdr, audioCodec = 'aac', primaries = 'bt2020' }) {
+async function clip(t, { hdr, audioCodec = 'aac', primaries = 'bt2020', pixFmt = 'yuv420p10le' }) {
   const dir = await mkdtemp(join(tmpdir(), 'shelby-hdr-auto-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const input = join(dir, 'input.mov');
   const video = hdr
-    ? ['-c:v', 'libx265', '-threads:v', '1', '-pix_fmt', 'yuv420p10le',
+    ? ['-c:v', 'libx265', '-threads:v', '1', '-pix_fmt', pixFmt,
       '-x265-params', `pools=none:frame-threads=1:log-level=error:colorprim=${primaries}:transfer=arib-std-b67:colormatrix=bt2020nc`,
       '-color_primaries', primaries, '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-tag:v', 'hvc1', '-movflags', '+write_colr']
     : ['-c:v', 'libx264', '-threads:v', '1', '-pix_fmt', 'yuv420p'];
@@ -56,6 +56,15 @@ test('HDR with audio that is not AAC-LC keeps the video copied and re-encodes on
   }
 });
 
+test('8-bit HEVC tagged HLG (as exported by editing apps) is copied as-is instead of re-encoded to SDR', async t => {
+  const { input, output } = await clip(t, { hdr: true, pixFmt: 'yuv420p' });
+  const result = await repackVideo(input, output, { statusVideo: true, preserveHdr: 'auto',
+    readMemory() { assert.fail('the video must not be re-encoded'); } });
+  assert.equal(result.hdrPreserved, true);
+  assert.equal(result.videoMode, 'copy');
+  assert.equal(result.audioMode, 'copy');
+});
+
 test('auto falls back to the standard path for an HDR source it cannot preserve, and says why', async t => {
   const { input, output } = await clip(t, { hdr: true, primaries: 'bt709' });
   const fallbacks = [];
@@ -80,6 +89,9 @@ test('hdrRemuxBlockers accepts Dolby Vision 8.1 on PQ and 8.4 on HLG, and names 
   assert.deepEqual(hdrRemuxBlockers(dv('smpte2084', 1)), []);
   assert.deepEqual(hdrRemuxBlockers(dv('arib-std-b67', 4)), []);
   assert.deepEqual(hdrRemuxBlockers(dv('arib-std-b67', 1)), ['dolby_vision_profile']);
+  assert.deepEqual(hdrRemuxBlockers({ ...dv('arib-std-b67', 4), profile: 'Main', pix_fmt: 'yuv420p' }), []);
+  assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'arib-std-b67', profile: 'Main 10', pix_fmt: 'yuv420p' }), ['pix_fmt']);
+  assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'arib-std-b67', profile: 'Rext', pix_fmt: 'yuv422p10le' }), ['profile', 'pix_fmt']);
   assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'smpte2084' }, { codec_name: 'ac3', channels: 6 }), []);
   assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'smpte2084' }, { codec_name: 'unknown' }), ['audio_unreadable']);
   assert.deepEqual(hdrRemuxBlockers({ ...base, color_transfer: 'bt709', pix_fmt: 'yuv420p', codec_tag_string: 'dvh1' }),

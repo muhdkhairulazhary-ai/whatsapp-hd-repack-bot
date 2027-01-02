@@ -379,8 +379,11 @@ function hdrPacketFingerprint(file, track, signal) {
 export function hdrRemuxBlockers(video, audio) {
   const blockers = [];
   if (video.codec_name !== 'hevc') blockers.push('codec');
-  if (video.profile !== 'Main 10') blockers.push('profile');
-  if (video.pix_fmt !== 'yuv420p10le') blockers.push('pix_fmt');
+  // 8-bit HEVC (Main) tagged HLG/PQ comes from apps that export HDR-tagged video; copying it keeps
+  // exactly what the sender made, where re-encoding would turn it into SDR H.264.
+  const depth = { 'Main 10': 'yuv420p10le', Main: 'yuv420p' }[video.profile];
+  if (!depth) blockers.push('profile');
+  if (video.pix_fmt !== (depth ?? 'yuv420p10le')) blockers.push('pix_fmt');
   if (!hdrTransfers.has(video.color_transfer)) blockers.push('transfer');
   if (video.color_primaries !== 'bt2020') blockers.push('primaries');
   if (!['bt2020nc', 'bt2020c'].includes(video.color_space)) blockers.push('matrix');
