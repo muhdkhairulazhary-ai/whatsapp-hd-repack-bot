@@ -60,7 +60,7 @@ test('rejects an over-budget HDR remux without starting an encode retry', async 
   assert.deepEqual(attempts, ['copy']);
 });
 
-test('HDR is off by default and preferences survive reopened account stores without affecting registration', async t => {
+test('HDR Preserve (on) is never the default and preferences survive reopened account stores without affecting registration', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'shelby-hdr-pref-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const user = '15550000111@s.whatsapp.net';

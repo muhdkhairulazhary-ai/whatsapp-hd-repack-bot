@@ -92,7 +92,11 @@ test('.hdr auto is stored, reported and survives a reopened store (local and Red
   const user = '15550000222@s.whatsapp.net';
 
   const local = createAccountStore(dir);
-  assert.equal(await local.getHdrMode(user), 'off');
+  assert.equal(await local.getHdrMode(user), 'auto', 'someone who never chose gets auto');
+  assert.deepEqual(await local.getHdrChoice(user), { mode: 'auto', chosen: false });
+  process.env.BOT_HDR_DEFAULT = 'off';
+  assert.equal(await local.getHdrMode(user), 'off', 'BOT_HDR_DEFAULT=off restores the old default');
+  delete process.env.BOT_HDR_DEFAULT;
   assert.match(await commandReply('.hdr auto', user, local), /HDR Auto aktif/);
   assert.equal(await createAccountStore(dir).getHdrMode(user), 'auto');
   assert.equal(await local.getHdr(user), false);
@@ -112,7 +116,9 @@ test('.hdr auto is stored, reported and survives a reopened store (local and Red
     return properties.get(key);
   };
   const remote = createAccountStore(dir, createHdrPreferences(env, command));
+  assert.deepEqual(await remote.getHdrChoice(user), { mode: 'auto', chosen: false });
   await remote.setHdrMode(user, 'auto');
+  assert.deepEqual(await remote.getHdrChoice(user), { mode: 'auto', chosen: true });
   const reopened = createAccountStore(dir, createHdrPreferences(env, command));
   assert.equal(await reopened.getHdrMode(user), 'auto');
   assert.equal(await reopened.getHdr(user), false);
@@ -120,4 +126,5 @@ test('.hdr auto is stored, reported and survives a reopened store (local and Red
   assert.equal(await reopened.getHdr(user), true);
   await reopened.setHdrMode(user, 'off');
   assert.equal(await reopened.getHdrMode(user), 'off');
+  assert.equal(await createAccountStore(dir, createHdrPreferences(env, command)).getHdrMode(user), 'off', 'an explicit off is kept');
 });
