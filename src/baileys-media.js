@@ -817,10 +817,16 @@ export function createMessageHandler({
       } else {
         let preserveHdr = false;
         let hdrAuto = false;
+        let hdrChosen = true;
         if (accounts?.getHdr) {
           try {
             const address = await accountAddress(sock, msg.key, jid);
-            if (accounts.getHdrMode) {
+            if (accounts.getHdrChoice) {
+              const { mode, chosen } = await accounts.getHdrChoice(address);
+              hdrAuto = mode === 'auto';
+              hdrChosen = chosen;
+              preserveHdr = hdrAuto ? 'auto' : mode === 'on';
+            } else if (accounts.getHdrMode) {
               const mode = await accounts.getHdrMode(address);
               hdrAuto = mode === 'auto';
               preserveHdr = hdrAuto ? 'auto' : mode === 'on';
@@ -830,7 +836,8 @@ export function createMessageHandler({
           } catch { throw new VideoError('validation', 'hdr_preference_unavailable', 'Could not read HDR preference.'); }
         }
         const hdrNotice = result => {
-          if (!hdrAuto) return;
+          // On the default (never chosen) auto mode an SDR video needs no notice.
+          if (!hdrAuto || (!hdrChosen && !result.hdrSource)) return;
           const text = result.hdrPreserved ? '✅ HDR dikekalkan tanpa penukaran.'
             : result.hdrSource ? 'ℹ️ HDR tidak dapat dikekalkan untuk video ini. Ia diproses sebagai HD biasa dan mungkin menjadi SDR.'
               : 'ℹ️ Video ini SDR (bukan HDR). Diproses sebagai HD biasa.';
@@ -851,7 +858,8 @@ export function createMessageHandler({
               log.info?.(update, 'High-resolution video downscaled to fit memory');
               if (!downscaleNoticeSent) {
                 downscaleNoticeSent = true;
-                void sendText(sock, jid, `ℹ️ Video ${update.from.width}×${update.from.height} perlu ditukar dan memori pelayan tak cukup untuk resolusi penuh, jadi ia diproses pada ${update.to.width}×${update.to.height}. Untuk kekalkan 4K, guna .hdr auto (video HDR) atau rakam SDR.`);
+                void sendText(sock, jid, `ℹ️ Video ${update.from.width}×${update.from.height} perlu ditukar dan memori pelayan tak cukup untuk resolusi penuh, jadi ia diproses pada ${update.to.width}×${update.to.height}.`
+                  + (hdrAuto ? ' Video 4K HDR iPhone biasanya kekal 4K; video ini tidak dapat disalin terus.' : ' Untuk kekalkan 4K, taip .hdr auto dan hantar semula video.'));
               }
               return;
             }
@@ -859,7 +867,7 @@ export function createMessageHandler({
               if (update.copyDecision) log.info?.({ videoMode: update.videoMode, attempt: update.attempt, ...update.copyDecision }, 'Video copy decision');
               if (update.hdrSource && !hdrAuto && !hdrNoticeSent) {
                 hdrNoticeSent = true;
-                void sendText(sock, jid, 'Mod HDR Preserve dimatikan. Mod HD biasa mungkin menukar HDR kepada SDR.');
+                void sendText(sock, jid, 'ℹ️ Mod HDR anda: off. Video HDR ini diproses sebagai HD biasa (SDR). Taip .hdr auto untuk kekalkan HDR dan 4K.');
               }
               progress?.startAttempt(update);
               if (observation) {

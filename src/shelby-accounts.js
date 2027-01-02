@@ -1,3 +1,4 @@
+import { defaultHdrMode } from './shelby-hdr-preferences.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -49,14 +50,16 @@ export function createAccountStore(directory, hdrPreferences) {
       await operations.get(key);
       return (await read(key)).hdr === true;
     },
-    async getHdrMode(jid) {
-      if (hdrPreferences?.getMode) return hdrPreferences.getMode(jid);
-      if (hdrPreferences) return (await hdrPreferences.get(jid)) ? 'on' : 'off';
+    async getHdrChoice(jid) {
+      if (hdrPreferences?.getChoice) return hdrPreferences.getChoice(jid);
+      if (hdrPreferences) return { mode: (await hdrPreferences.get(jid)) ? 'on' : 'off', chosen: true };
       const key = keyFor(jid);
       await operations.get(key);
       const { hdr } = await read(key);
-      return hdr === true ? 'on' : hdr === 'auto' ? 'auto' : 'off';
+      const chosen = hdr === true ? 'on' : hdr === 'auto' ? 'auto' : hdr === false ? 'off' : undefined;
+      return { mode: chosen ?? defaultHdrMode(), chosen: Boolean(chosen) };
     },
+    async getHdrMode(jid) { return (await this.getHdrChoice(jid)).mode; },
     async setHdrMode(jid, mode) {
       if (hdrPreferences?.setMode) return hdrPreferences.setMode(jid, mode);
       if (hdrPreferences) return hdrPreferences.set(jid, mode === 'on');
