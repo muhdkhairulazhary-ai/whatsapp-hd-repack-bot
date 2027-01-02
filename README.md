@@ -108,7 +108,12 @@ Never commit `.env`.
 | HELP / MENU | Shows instructions |
 | PING | Confirms the bot responds |
 | STATUS | Reports the service as online |
+| USERS / STATS | Owner only: lists who used the bot (number, video count, size, last active) |
 | Video message | Downloads, repacks and replies with the MP4 |
+
+### Monitoring who uses the bot
+
+Every successfully processed video is logged per WhatsApp number (count, total size, first and last seen) to `STATS_FILE` (default `data/usage.json`). Send **USERS** (or **STATS**) from an owner number to get the report in chat. Owner numbers come from `OWNER_NUMBERS`, or `ALLOWED_NUMBERS` if that is empty; if both are empty the report is disabled. For stats that survive restarts and redeploys, set `STATS_FILE` to a path on a persistent disk (for example `/var/data/usage.json` on Render); the default local path is ephemeral on Render.
 
 ## Processing and limits
 

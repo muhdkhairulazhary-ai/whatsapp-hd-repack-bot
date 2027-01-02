@@ -4,6 +4,8 @@ node_modules/
 !.env.example
 tmp/
 uploads/
+data/
+usage.json
 *.mp4
 *.mov
 *.3gp

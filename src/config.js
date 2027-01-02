@@ -35,6 +35,10 @@ export const config = {
   videoAudioBitrate: process.env.VIDEO_AUDIO_BITRATE || '96k',
   // Comma-separated WhatsApp numbers (digits, country code, no +). Empty = anyone.
   allowedNumbers: parseAllowedNumbers(process.env.ALLOWED_NUMBERS),
+  // Numbers allowed to run the owner-only USERS/STATS report. Empty = fall back to ALLOWED_NUMBERS.
+  ownerNumbers: parseAllowedNumbers(process.env.OWNER_NUMBERS),
+  // Where per-number usage is stored. Point at a persistent disk for durable monitoring.
+  statsFile: process.env.STATS_FILE?.trim() || 'data/usage.json',
   maxConcurrentJobs: number('MAX_CONCURRENT_JOBS', 1, 1, 4),
   maxQueuedJobs: number('MAX_QUEUED_JOBS', 5, 0, 50)
 };
