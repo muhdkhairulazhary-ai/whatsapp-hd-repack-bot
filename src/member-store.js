@@ -55,6 +55,9 @@ export function createMemberStore(env = process.env, command) {
       cache = undefined;
       return Number(removed) > 0;
     },
+    async tiktokOf(entry) {
+      return (await run(['HGET', TIKTOK_KEY, member(entry)])) || undefined;
+    },
     async setTikTok(entry, tiktok) {
       await run(['HSET', TIKTOK_KEY, member(entry), tiktok]);
     },
